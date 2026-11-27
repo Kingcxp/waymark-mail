@@ -321,6 +321,7 @@ class TestStagingTools:
                 "summary": "Submit the form",
                 "due_at": "2099-05-01T09:00:00+00:00",
                 "due_end": "2099-05-01T10:00:00+00:00",
+                "reminder_offsets_minutes": [120, 60, 60],
                 "action_type": "registration",
                 "notes": "Sign page 2",
                 "location": "Office 4",
@@ -329,6 +330,7 @@ class TestStagingTools:
         )
         assert add is not None and add.tool == "add_action"
         assert add.arguments["due_end"] == "2099-05-01T10:00:00+00:00"
+        assert add.arguments["reminder_offsets_minutes"] == [60, 120]
         assert add.arguments["action_type"] == "registration"
         assert add.arguments["notes"] == "Sign page 2"
         assert add.arguments["location"] == "Office 4"
@@ -341,6 +343,7 @@ class TestStagingTools:
             {
                 "item_id": item.item_id,
                 "summary": "New",
+                "reminder_offsets_minutes": None,
                 "action_type": "committee",
                 "due_end": "2099-06-01T11:00:00+00:00",
                 "location": "Room 7",
@@ -349,6 +352,7 @@ class TestStagingTools:
         )
         assert edit is not None
         assert edit.arguments["action_type"] == "committee"
+        assert edit.arguments["reminder_offsets_minutes"] is None
         assert edit.arguments["due_end"] == "2099-06-01T11:00:00+00:00"
         assert edit.arguments["location"] == "Room 7"
         assert edit.arguments["url"] == "https://example.com/updated"
@@ -370,6 +374,19 @@ class TestStagingTools:
         assert text.startswith("error:")
         assert "at least one field" in text
         assert staged is None
+
+    async def test_edit_action_rejects_invalid_reminder_offsets(self) -> None:
+        service = make_service()
+        registry = ToolRegistry(service)
+        item = await service.add_action("Existing", datetime(2099, 6, 1, 9, tzinfo=UTC))
+
+        for offsets in ([60, -1], [0]):
+            text, staged = await registry.call(
+                "edit_action",
+                {"item_id": item.item_id, "reminder_offsets_minutes": offsets},
+            )
+            assert text.startswith("error:")
+            assert staged is None
 
     async def test_edit_action_rejects_an_unknown_id(self) -> None:
         service = make_service()

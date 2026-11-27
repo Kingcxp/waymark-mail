@@ -33,6 +33,9 @@ class TodoCreateModal(ModalScreen[bool]):
         self._item: ActionItem | None = None
         self._saving = False
         self._loading = False
+        self._reminder_offset_options: set[int] = {15, 30, 60, 120, 1440}
+        self._plan_template_offsets: list[int] | None = None
+        self._plan_template_reminder_enabled = True
         self._bindings.bind("escape", "cancel", self._t("tui.btn_cancel"))
         self._bindings.bind("ctrl+s", "save", self._t("tui.btn_save"))
 
@@ -122,6 +125,46 @@ class TodoCreateModal(ModalScreen[bool]):
                     value=self._item.reminder_enabled if self._item else True,
                     id="todo-reminder",
                 )
+                yield Static(
+                    self._t("recurrence.reminder_schedule"),
+                    classes="todo-label",
+                    id="todo-reminder-label",
+                )
+                yield SafeSelect(
+                    [
+                        (self._t("recurrence.reminder_inherit"), "inherit"),
+                        (self._t("recurrence.reminder_custom"), "custom"),
+                    ],
+                    value=(
+                        "custom"
+                        if self._item and self._item.reminder_offsets_minutes is not None
+                        else "inherit"
+                    ),
+                    id="todo-reminder-mode",
+                    allow_blank=False,
+                )
+                with Vertical(id="todo-reminder-custom"):
+                    yield Static(self._t("recurrence.reminder_options"), classes="todo-label")
+                    yield SelectionList[int](
+                        *[
+                            (self._reminder_offset_label(offset), offset)
+                            for offset in sorted(self._reminder_offset_options)
+                        ],
+                        id="todo-reminder-offsets",
+                    )
+                    with Horizontal(id="todo-reminder-add-row"):
+                        yield Input("1", id="todo-reminder-amount", type="integer")
+                        yield SafeSelect(
+                            [
+                                (self._t("recurrence.reminder_minutes"), "minutes"),
+                                (self._t("recurrence.reminder_hours"), "hours"),
+                                (self._t("recurrence.reminder_days"), "days"),
+                            ],
+                            value="hours",
+                            id="todo-reminder-unit",
+                            allow_blank=False,
+                        )
+                        yield Button(self._t("recurrence.reminder_add"), id="todo-reminder-add")
                 if self._mail_id or (self._item is not None and self._item.mail_id):
                     yield Checkbox(
                         self._t("ux.reply_task"),
@@ -142,6 +185,7 @@ class TodoCreateModal(ModalScreen[bool]):
     async def on_mount(self) -> None:
         self.query_one("#todo-summary", Input).focus()  # pyright: ignore[reportUnknownMemberType]
         self._repeat_visibility()
+        self._reminder_visibility()
         self.run_worker(self._load_categories(), group="todo-categories", exit_on_error=False)
 
     async def _load_categories(self) -> None:
@@ -161,6 +205,8 @@ class TodoCreateModal(ModalScreen[bool]):
             self.run_worker(self._save(), group="todo-save", exit_on_error=False)
         elif event.button.id == "todo-cancel":
             self.action_cancel()
+        elif event.button.id == "todo-reminder-add":
+            self._add_reminder_offset()
 
     def action_save(self) -> None:
         self.run_worker(self._save(), group="todo-save", exit_on_error=False)
@@ -179,10 +225,95 @@ class TodoCreateModal(ModalScreen[bool]):
     def on_select_changed(self, event: Select.Changed) -> None:
         if event.select.id == "todo-repeat":
             self._repeat_visibility()
+        elif event.select.id == "todo-reminder-mode":
+            self._reminder_visibility()
 
     def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
         if event.checkbox.id == "todo-whole-plan":
             self._repeat_visibility()
+            if self._item is not None:
+                self.query_one("#todo-reminder", Checkbox).value = (
+                    self._plan_template_reminder_enabled
+                    if event.checkbox.value
+                    else self._item.reminder_enabled
+                )
+                self._set_reminder_offsets(
+                    self._plan_template_offsets
+                    if event.checkbox.value
+                    else self._item.reminder_offsets_minutes
+                )
+        elif event.checkbox.id == "todo-reminder":
+            self._reminder_visibility()
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if event.input.id == "todo-due":
+            self._reminder_visibility()
+
+    def _reminder_visibility(self) -> None:
+        due = bool(str(self.query_one("#todo-due", Input).value).strip())
+        enabled = self.query_one("#todo-reminder", Checkbox).value and due
+        self.query_one("#todo-reminder-label").display = enabled
+        self.query_one("#todo-reminder-mode").display = enabled
+        custom = (
+            enabled
+            and cast(Select[str], self.query_one("#todo-reminder-mode", Select)).value == "custom"
+        )
+        self.query_one("#todo-reminder-custom").display = custom
+
+    def _reminder_offset_label(self, minutes: int) -> str:
+        if minutes % 1440 == 0:
+            if minutes == 0:
+                return self._t("recurrence.reminder_at_start")
+            value, unit = minutes // 1440, "days"
+        elif minutes % 60 == 0:
+            value, unit = minutes // 60, "hours"
+        else:
+            value, unit = minutes, "minutes"
+        return self._t(
+            "recurrence.reminder_before",
+            value=value,
+            unit=self._t(f"recurrence.reminder_{unit}"),
+        )
+
+    def _add_reminder_offset(self) -> None:
+        try:
+            amount = int(self.query_one("#todo-reminder-amount", Input).value)
+        except ValueError:
+            return
+        if amount <= 0:
+            return
+        unit = str(cast(Select[str], self.query_one("#todo-reminder-unit", Select)).value)
+        multiplier = {"minutes": 1, "hours": 60, "days": 1440}.get(unit, 60)
+        offset = amount * multiplier
+        offsets = cast(SelectionList[int], self.query_one("#todo-reminder-offsets", SelectionList))
+        if offset not in self._reminder_offset_options:
+            cast(Any, offsets).add_option((self._reminder_offset_label(offset), offset))
+            self._reminder_offset_options.add(offset)
+        offsets.select(offset)
+
+    def _reminder_offsets(self) -> list[int] | None:
+        if not str(self.query_one("#todo-due", Input).value).strip():
+            return None
+        mode = str(cast(Select[str], self.query_one("#todo-reminder-mode", Select)).value)
+        if mode != "custom":
+            return None
+        selected = cast(
+            SelectionList[int], self.query_one("#todo-reminder-offsets", SelectionList)
+        ).selected
+        return sorted(int(value) for value in selected)
+
+    def _set_reminder_offsets(self, values: list[int] | None) -> None:
+        self.query_one("#todo-reminder-mode", Select).value = (
+            "custom" if values is not None else "inherit"
+        )
+        options = cast(SelectionList[int], self.query_one("#todo-reminder-offsets", SelectionList))
+        options.clear_options()
+        self._reminder_offset_options = {15, 30, 60, 120, 1440}
+        self._reminder_offset_options.update(values or [])
+        for offset in sorted(self._reminder_offset_options):
+            cast(Any, options).add_option((self._reminder_offset_label(offset), offset))
+        for offset in values or []:
+            options.select(offset)
 
     async def _save(self) -> None:
         if self._saving or self._loading:
@@ -298,6 +429,7 @@ class TodoCreateModal(ModalScreen[bool]):
                         location=location,
                         url=url,
                         reminder_enabled=self.query_one("#todo-reminder", Checkbox).value,
+                        reminder_offsets_minutes=self._reminder_offsets(),
                         **extra,
                     )
                     await self._service.update_action_plan(self._item.plan_id, **changes)
@@ -315,6 +447,7 @@ class TodoCreateModal(ModalScreen[bool]):
                     if self._mail_id
                     else False,
                     reminder_enabled=self.query_one("#todo-reminder", Checkbox).value,
+                    reminder_offsets_minutes=self._reminder_offsets(),
                     due_end=due_end,
                     notes=notes,
                     location=location,
@@ -333,6 +466,7 @@ class TodoCreateModal(ModalScreen[bool]):
                     clear_due=due_at is None,
                     completed=self.query_one("#todo-completed", Checkbox).value,
                     reminder_enabled=self.query_one("#todo-reminder", Checkbox).value,
+                    reminder_offsets_minutes=self._reminder_offsets(),
                     reply_task=self.query_one("#todo-reply-task", Checkbox).value
                     if self._item.mail_id
                     else False,
@@ -374,7 +508,9 @@ class TodoEditModal(TodoCreateModal):
         assert item is not None  # set by TodoEditModal.__init__
         controls = [
             (node, node.disabled)
-            for node in self.query("Input, Select, Checkbox, SelectionList, ActionTypeField")
+            for node in self.query(
+                "Input, Select, Checkbox, SelectionList, ActionTypeField, Button"
+            )
         ]
         for node, _disabled in controls:
             node.disabled = True
@@ -395,6 +531,21 @@ class TodoEditModal(TodoCreateModal):
                 )
                 return
             self._item = current
+            if current.plan_id:
+                plan = next(
+                    (
+                        row
+                        for row in await self._service.action_plans()
+                        if row.plan_id == current.plan_id
+                    ),
+                    None,
+                )
+                self._plan_template_offsets = (
+                    plan.template.reminder_offsets_minutes if plan is not None else None
+                )
+                self._plan_template_reminder_enabled = (
+                    plan.template.reminder_enabled if plan is not None else current.reminder_enabled
+                )
             self._fill_item(current)
         except Exception as exc:
             self.query_one("#todo-create-error", Static).update(error_detail(self._service, exc))
@@ -410,7 +561,15 @@ class TodoEditModal(TodoCreateModal):
         self.query_one("#todo-summary", Input).value = item.summary
         self.query_one("#todo-category", Input).value = item.category
         self.query_one("#todo-tags", Input).value = ", ".join(item.tags)
-        self.query_one("#todo-reminder", Checkbox).value = item.reminder_enabled
+        whole_plan = self.query_one_optional("#todo-whole-plan", Checkbox)
+        if whole_plan is not None:
+            whole_plan.value = item.preview
+        use_plan = item.plan_id and (item.preview or (whole_plan is not None and whole_plan.value))
+        self.query_one("#todo-reminder", Checkbox).value = (
+            self._plan_template_reminder_enabled if use_plan else item.reminder_enabled
+        )
+        offsets = self._plan_template_offsets if use_plan else item.reminder_offsets_minutes
+        self._set_reminder_offsets(offsets)
         reply = self.query_one_optional("#todo-reply-task", Checkbox)
         if reply is not None:
             reply.value = item.reply_task
@@ -437,3 +596,4 @@ class TodoEditModal(TodoCreateModal):
                 days.select(day)
             self.query_one("#todo-month-day", Select).value = str(item.repeat.month_day or "")
         self._repeat_visibility()
+        self._reminder_visibility()

@@ -16,7 +16,7 @@ from mailflow.domain import ComponentKind
 from mailflow_tui.app import MailFlowApp, MailPane
 from mailflow_tui.ask_correct import AskCorrectModal
 from textual.widget import Widget
-from textual.widgets import Button, Input, Select, Static, TabbedContent
+from textual.widgets import Button, Input, Select, SelectionList, Static, TabbedContent
 
 from mailflow_test_support.settings import start_service_quiet
 from mailflow_test_support.ui import until
@@ -857,6 +857,12 @@ async def test_custom_todo_create_show_delete(tmp_path: Path) -> None:
             assert await service.storage.list_custom_actions() == []
             due_input = app.screen.query_one("#todo-due", Input)
             due_input.value = "2099-01-01 09:00"
+            await pilot.pause()
+            app.screen.query_one("#todo-reminder-mode", Select).value = "custom"
+            cast(
+                SelectionList[int],
+                app.screen.query_one("#todo-reminder-offsets", SelectionList),
+            ).select(60)
             notes_input = app.screen.query_one("#todo-notes", Input)
             notes_input.value = "每周例会前"
             app.screen.query_one("#todo-location", Input).value = "会议室 2"
@@ -872,6 +878,7 @@ async def test_custom_todo_create_show_delete(tmp_path: Path) -> None:
             assert item.summary == "给导师发进度报告"
             assert item.mail_id == ""  # user-created: no source mail
             assert item.due_at is not None and item.due_at.year == 2099
+            assert item.reminder_offsets_minutes == [60]
             item = await service.edit_action(
                 item.item_id,
                 due_at=item.due_at.replace(second=45),

@@ -228,6 +228,41 @@ def _action_time_style(service: MailFlowService, item: ActionItem) -> str:
     return _DETAIL_TIME
 
 
+def _action_reminder_summary(service: MailFlowService, item: ActionItem) -> str:
+    if not item.reminder_enabled:
+        return service.t("recurrence.reminder_disabled")
+    if item.reminder_offsets_minutes is None:
+        key = (
+            "recurrence.reminder_plan_default"
+            if item.plan_id
+            else "recurrence.reminder_global_default"
+        )
+        return service.t(key)
+    if not item.reminder_offsets_minutes:
+        return service.t("recurrence.reminder_none_selected")
+    labels: list[str] = []
+    for minutes in sorted(set(item.reminder_offsets_minutes)):
+        if minutes == 0:
+            labels.append(service.t("recurrence.reminder_at_start"))
+            continue
+        if minutes % 1440 == 0:
+            value, unit = minutes // 1440, "days"
+        elif minutes % 60 == 0:
+            value, unit = minutes // 60, "hours"
+        else:
+            value, unit = minutes, "minutes"
+        if value == 1:
+            unit = unit.removesuffix("s")
+        labels.append(
+            service.t(
+                "recurrence.reminder_before",
+                value=value,
+                unit=service.t(f"recurrence.reminder_{unit}"),
+            )
+        )
+    return ", ".join(labels)
+
+
 def _action_detail_text(service: MailFlowService, item: ActionItem) -> RichText:
     """Keep task details readable without interpreting user text as markup."""
     detail = RichText()
@@ -248,6 +283,13 @@ def _action_detail_text(service: MailFlowService, item: ActionItem) -> RichText:
             style=_DETAIL_MUTED,
         )
     detail.append("\n")
+    detail.append(
+        _detail_section(
+            service.t("recurrence.reminder_schedule"),
+            _action_reminder_summary(service, item),
+            style=_DETAIL_TAG if item.reminder_enabled else _DETAIL_MUTED,
+        )
+    )
     fields = [
         ("tui.action_type", _action_type_label(service, item.action_type)),
         ("recurrence.category", item.category),

@@ -250,6 +250,8 @@ class ActionItem(BaseModel):
     origin: ActionOrigin = ActionOrigin.ANALYSIS
     completed_at: datetime | None = None
     reminder_enabled: bool = True
+    # None inherits the legacy global schedule (or a recurring plan default).
+    reminder_offsets_minutes: list[int] | None = None
     snoozed_until: datetime | None = None
     # Preserve delivery identity across reanalysis; old JSON remains readable.
     reminder_key: str = ""

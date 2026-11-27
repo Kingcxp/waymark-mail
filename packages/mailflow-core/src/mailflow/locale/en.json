@@ -94,7 +94,8 @@
       "type_meeting": "meeting",
       "type_other": "other",
       "updated": "Action {item_id} updated: {summary} (due {time})",
-      "usage": "action <list [--state open|all]|show <id>|add <summary>|edit <id>|complete <id>|delete <id>> | action pause/resume <plan_id> | action skip <item_id> | action list --category NAME --tag TAG"
+      "usage": "action <list [--state open|all]|show <id>|add <summary>|edit <id>|complete <id>|delete <id>> | action pause/resume <plan_id> | action skip <item_id> | action list --category NAME --tag TAG",
+      "invalid_reminder_offsets": "reminder times must be a positive number of minutes before the due time"
     },
     "adapter": {
       "header_id": "ADAPTER",
@@ -1927,7 +1928,24 @@
       "preview": "Preview",
       "plans": "Recurring plans",
       "stopped": "Plan ended. Existing outstanding tasks have been kept.",
-      "reminder": "Scheduled reminder: {summary} ({due})"
+      "reminder": "Scheduled reminder: {summary} ({due})",
+      "reminder_schedule": "Reminder schedule",
+      "reminder_inherit": "Use default reminder schedule",
+      "reminder_custom": "Custom reminder times",
+      "reminder_options": "Select one or more times before the due time",
+      "reminder_at_start": "At the due time",
+      "reminder_before": "{value} {unit} before",
+      "reminder_minute": "minute",
+      "reminder_minutes": "minutes",
+      "reminder_hour": "hour",
+      "reminder_hours": "hours",
+      "reminder_day": "day",
+      "reminder_days": "days",
+      "reminder_add": "Add time",
+      "reminder_disabled": "Off",
+      "reminder_global_default": "Using global reminder settings",
+      "reminder_plan_default": "Using recurring plan settings",
+      "reminder_none_selected": "No reminder times selected"
     },
     "sync": {
       "cursor_invalid": "The mailbox sync position has changed or cannot be verified. Choose a sync range in Mail tools → Sync mail. Existing mail is kept.",

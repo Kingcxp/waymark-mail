@@ -194,6 +194,23 @@ class TestReminderTimes:
         assert early.tzinfo is not None
         assert early.utcoffset().total_seconds() == 8 * 3600  # type: ignore[union-attr]
 
+    def test_custom_offsets_are_relative_to_due_time(self) -> None:
+        from mailflow.domain import ActionItem
+
+        due = datetime(2026, 6, 10, 9, 0, tzinfo=UTC)
+        item = ActionItem(
+            item_id="a1",
+            mail_id="m1",
+            summary="exam",
+            action_type="exam",
+            due_at=due,
+            reminder_offsets_minutes=[120, 60, 120],
+        )
+        assert reminder_times(item, "UTC", 2, 8, 0) == [
+            (due - timedelta(hours=2), "before.120"),
+            (due - timedelta(hours=1), "before.60"),
+        ]
+
 
 class TestReminderScheduler:
     async def _runtime_with_item(

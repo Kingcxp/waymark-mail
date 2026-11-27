@@ -38,6 +38,7 @@ from mailflow.contracts import (
 from mailflow.deliveries import DeliveryFailures
 from mailflow.domain import (
     ActionItem,
+    ActionPlan,
     MailMessage,
     MailRecord,
     NotificationImage,
@@ -105,17 +106,33 @@ def reminder_times(
     days_before: int,
     hour: int,
     minute: int,
+    *,
+    recurring_default: bool = False,
 ) -> list[tuple[datetime, str]]:
-    """The two reminder windows for an action item, in the configured zone.
+    """Return an item's configured reminder windows.
 
-    Returns ``(local_datetime, kind)`` pairs: the early reminder
-    (``days_before`` days before the due date at ``hour:minute``) and the
-    day-of reminder (00:00 on the due date).
+    Custom offsets are elapsed minutes before ``due_at``. Legacy tasks retain
+    calendar-based global windows; recurring tasks keep their original
+    once-per-occurrence behavior when no plan default is configured.
     """
     if item.due_at is None or item.completed_at is not None or not item.reminder_enabled:
         return []
+    due_utc = to_utc(item.due_at)
+    offsets = item.reminder_offsets_minutes
+    if offsets is not None:
+        windows = [
+            (
+                due_utc - timedelta(minutes=offset),
+                f"before.{offset}",
+            )
+            for offset in set(offsets)
+            if offset > 0
+        ]
+        return sorted(windows)
+    if recurring_default:
+        return [(due_utc, "period")]
     tz = ZoneInfo(timezone_name)
-    due = to_utc(item.due_at).astimezone(tz)
+    due = due_utc.astimezone(tz)
     early_date = due.date() - timedelta(days=days_before)
     early = datetime.combine(early_date, dt_time(hour, minute), tzinfo=tz)
     midnight = datetime.combine(due.date(), dt_time(0, 0), tzinfo=tz)
@@ -136,6 +153,31 @@ def reminder_identity(item: ActionItem) -> str:
         ensure_ascii=False,
     )
     return hashlib.sha256(identity.encode()).hexdigest()[:32]
+
+
+def _reminder_key_is_current(
+    item: ActionItem,
+    key: str,
+    plan: ActionPlan | None = None,
+    now: datetime | None = None,
+) -> bool:
+    prefix = f"reminder.{reminder_identity(item)}."
+    if not key.startswith(prefix) or item.due_at is None:
+        return False
+    kind = key.removeprefix(prefix)
+    if kind.startswith("snooze."):
+        return item.snoozed_until is not None and kind == f"snooze.{item.snoozed_until.isoformat()}"
+    offsets = item.reminder_offsets_minutes
+    if item.plan_id and offsets is None and plan is not None:
+        offsets = plan.template.reminder_offsets_minutes
+    if offsets is not None:
+        if now is not None and to_utc(item.due_at) <= to_utc(now):
+            return False
+        kinds = {f"before.{offset}" for offset in offsets if offset > 0}
+        return kind in kinds
+    if item.plan_id:
+        return kind == "period"
+    return kind in {"early", "day_of"}
 
 
 class MailFlowRuntime:
@@ -1485,6 +1527,7 @@ class MailFlowRuntime:
     async def failed_deliveries(self) -> list[dict[str, Any]]:
         rows = await self.deliveries.read()
         paused = await self.action_store.recurring.paused_ids()
+        plans = {plan.plan_id: plan for plan in await self.action_store.recurring.read()}
         open_items = {
             entry.item.item_id: entry.item
             for entry in await self.action_store.read()
@@ -1511,9 +1554,8 @@ class MailFlowRuntime:
             stale_reminder = bool(
                 item is not None
                 and row.get("key", "").startswith("reminder.")
-                and (
-                    item.due_at is None
-                    or not row["key"].startswith(f"reminder.{reminder_identity(item)}.")
+                and not _reminder_key_is_current(
+                    item, row["key"], plans.get(item.plan_id), datetime.now(UTC)
                 )
             )
             if (
@@ -1780,15 +1822,26 @@ class MailFlowRuntime:
             async with self.action_store.lock:
                 await self._fire_daily_digest(now, config)
                 entries = await self.action_store.read() if config.task_reminders else []
+                plans = {plan.plan_id: plan for plan in await self.action_store.recurring.read()}
                 pending: list[tuple[str, str, ActionItem]] = []
                 for entry in entries:
                     await self._fire_reminder(
-                        entry.item, entry.record, now, config, collect=pending
+                        entry.item,
+                        entry.record,
+                        now,
+                        config,
+                        collect=pending,
+                        recurring_plan=plans.get(entry.item.plan_id),
                     )
                 blocked = await self._batch_reminder_texts(pending)
                 for entry in entries:
                     fired += await self._fire_reminder(
-                        entry.item, entry.record, now, config, skip_destinations=blocked
+                        entry.item,
+                        entry.record,
+                        now,
+                        config,
+                        skip_destinations=blocked,
+                        recurring_plan=plans.get(entry.item.plan_id),
                     )
             await self._fire_hourly_summary(now, config)
             return fired
@@ -2229,6 +2282,7 @@ class MailFlowRuntime:
         *,
         collect: list[tuple[str, str, ActionItem]] | None = None,
         skip_destinations: set[str] | None = None,
+        recurring_plan: ActionPlan | None = None,
     ) -> int:
         """Emit a once-per-window reminder for one action item when due."""
         if (
@@ -2241,15 +2295,33 @@ class MailFlowRuntime:
             return 0
         if item.plan_id in await self.action_store.recurring.paused_ids():
             return 0
+        scheduled_item = item
+        recurring_default = bool(item.plan_id)
+        if (
+            item.plan_id
+            and item.reminder_offsets_minutes is None
+            and recurring_plan is not None
+            and recurring_plan.template.reminder_offsets_minutes is not None
+        ):
+            scheduled_item = item.model_copy(
+                update={
+                    "reminder_offsets_minutes": recurring_plan.template.reminder_offsets_minutes
+                }
+            )
+        if (
+            scheduled_item.reminder_offsets_minutes is not None
+            and item.snoozed_until is None
+            and to_utc(item.due_at) <= to_utc(now)
+        ):
+            return 0
         windows = reminder_times(
-            item,
+            scheduled_item,
             config.timezone,
             config.reminder_days_before,
             config.reminder_hour,
             config.reminder_minute,
+            recurring_default=recurring_default,
         )
-        if item.plan_id:
-            windows = [(to_utc(item.due_at), "period")]
         if item.snoozed_until is not None:
             windows = [(to_utc(item.snoozed_until), "snooze." + item.snoozed_until.isoformat())]
         eligible = sorted(

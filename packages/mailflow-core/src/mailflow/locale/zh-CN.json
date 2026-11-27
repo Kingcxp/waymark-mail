@@ -94,7 +94,8 @@
       "type_meeting": "会议",
       "type_other": "其他",
       "updated": "已更新日程 {item_id}：{summary}（时间 {time}）",
-      "usage": "action <list [--state open|all]|show <id>|add <事项>|edit <id>|complete <id>|delete <id>> | action pause/resume <plan_id> | action skip <item_id> | action list --category NAME --tag TAG"
+      "usage": "action <list [--state open|all]|show <id>|add <事项>|edit <id>|complete <id>|delete <id>> | action pause/resume <plan_id> | action skip <item_id> | action list --category NAME --tag TAG",
+      "invalid_reminder_offsets": "提醒时间必须是到期前的正整数分钟"
     },
     "adapter": {
       "header_id": "适配器",
@@ -1927,7 +1928,24 @@
       "preview": "未来预览",
       "plans": "周期计划",
       "stopped": "计划已结束，已有未完成事项已保留。",
-      "reminder": "周期待办提醒：{summary}（{due}）"
+      "reminder": "周期待办提醒：{summary}（{due}）",
+      "reminder_schedule": "提醒时间",
+      "reminder_inherit": "沿用默认提醒",
+      "reminder_custom": "自定义提醒时间",
+      "reminder_options": "选择一个或多个截止时间前的提醒时间",
+      "reminder_at_start": "到期时",
+      "reminder_before": "提前{value}{unit}",
+      "reminder_minute": "分钟",
+      "reminder_minutes": "分钟",
+      "reminder_hour": "小时",
+      "reminder_hours": "小时",
+      "reminder_day": "天",
+      "reminder_days": "天",
+      "reminder_add": "添加时间",
+      "reminder_disabled": "已关闭",
+      "reminder_global_default": "沿用全局提醒设置",
+      "reminder_plan_default": "沿用周期计划设置",
+      "reminder_none_selected": "未选择提醒时间"
     },
     "sync": {
       "cursor_invalid": "邮箱同步位置已变化或无法验证，请在“邮件工具 → 同步邮件”中选择同步范围。已有邮件不会删除。",

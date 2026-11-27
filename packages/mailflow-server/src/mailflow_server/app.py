@@ -77,6 +77,7 @@ class ActionCreate(BaseModel):
     summary: str
     due_at: datetime | None = None
     reminder_enabled: bool = True
+    reminder_offsets_minutes: list[int] | None = None
     mail_id: str = ""
     reply_task: bool = False
     action_type: str = ""
@@ -102,6 +103,7 @@ class ActionEdit(BaseModel):
     clear_due: bool = False
     completed: bool | None = None
     reminder_enabled: bool | None = None
+    reminder_offsets_minutes: list[int] | None = None
     reply_task: bool | None = None
     snoozed_until: datetime | None = None
     clear_snooze: bool = False

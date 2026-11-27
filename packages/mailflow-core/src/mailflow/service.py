@@ -131,6 +131,13 @@ from mailflow.updates import UpdateReport
 
 logger = logging.getLogger("mailflow.service")
 
+
+class _UnsetReminderOffsets:
+    pass
+
+
+_REMINDER_OFFSETS_UNSET = _UnsetReminderOffsets()
+
 _LANGUAGE_PREFERENCE = "language"
 _REPLY_TOKEN_TTL = timedelta(minutes=10)
 _LIVE_GROUPS = LIVE_CONFIG_GROUPS
@@ -1361,8 +1368,13 @@ class MailFlowService:
                 "location",
                 "url",
                 "reminder_enabled",
+                "reminder_offsets_minutes",
                 "image_indices",
             }
+            if "reminder_offsets_minutes" in values:
+                values["reminder_offsets_minutes"] = self._normalize_reminder_offsets(
+                    values["reminder_offsets_minutes"]
+                )
             template = plan.template.model_dump()
             template.update({k: v for k, v in values.items() if k in allowed})
             plan.template = ActionItem.model_validate(template)
@@ -1397,6 +1409,7 @@ class MailFlowService:
         tags: list[str] | None = None,
         repeat: RepeatSchedule | dict[str, Any] | None = None,
         image_indices: list[int] | None = None,
+        reminder_offsets_minutes: list[int] | None = None,
     ) -> ActionItem:
         """Create a user-owned timed action and add it to the reminder schedule."""
         final_summary = summary.strip()
@@ -1406,6 +1419,7 @@ class MailFlowService:
         if due_at is not None and (due_at.tzinfo is None or due_at.utcoffset() is None):
             raise translated_error(ValueError, self.t, "action.invalid_due_edit")
         final_due = to_utc(due_at) if due_at is not None else None
+        reminder_offsets = self._normalize_reminder_offsets(reminder_offsets_minutes)
         if due_end is not None:
             if due_end.tzinfo is None or due_end.utcoffset() is None:
                 raise translated_error(ValueError, self.t, "action.invalid_due_edit")
@@ -1421,6 +1435,7 @@ class MailFlowService:
             source_subject=source.mail.subject if source is not None else "",
             reply_task=reply_task,
             reminder_enabled=reminder_enabled,
+            reminder_offsets_minutes=reminder_offsets,
             summary=final_summary,
             action_type=final_type,
             due_at=final_due,
@@ -1498,6 +1513,9 @@ class MailFlowService:
         category: str | None = None,
         tags: list[str] | None = None,
         image_indices: list[int] | None = None,
+        reminder_offsets_minutes: list[int]
+        | _UnsetReminderOffsets
+        | None = _REMINDER_OFFSETS_UNSET,
     ) -> ActionItem:
         """Edit a task; keep a user-owned override when it came from mail analysis."""
         async with self.runtime.action_store.lock:
@@ -1555,6 +1573,10 @@ class MailFlowService:
                     "image_indices": item.image_indices if image_indices is None else image_indices,
                 }
             )
+            if reminder_offsets_minutes is not _REMINDER_OFFSETS_UNSET:
+                updated.reminder_offsets_minutes = self._normalize_reminder_offsets(
+                    cast(list[int] | None, reminder_offsets_minutes)
+                )
             from mailflow.runtime import reminder_identity
 
             updated.reminder_key = (
@@ -1587,6 +1609,20 @@ class MailFlowService:
                 await self.runtime.action_store.remove(target, entries)
         await self.events.emit("action.changed", item_id=updated.item_id)
         return updated
+
+    def _normalize_reminder_offsets(self, value: Any) -> list[int] | None:
+        if value is None:
+            return None
+        if not isinstance(value, (list, tuple)):
+            raise translated_error(ValueError, self.t, "action.invalid_reminder_offsets") from None
+        offsets: list[int] = []
+        for offset in cast(Sequence[Any], value):
+            if not isinstance(offset, int) or isinstance(offset, bool) or offset <= 0:
+                raise translated_error(
+                    ValueError, self.t, "action.invalid_reminder_offsets"
+                )
+            offsets.append(offset)
+        return sorted(set(offsets))
 
     # delete_action now lives above with dismissal semantics
 
@@ -2464,6 +2500,7 @@ Return every candidate in this batch."""
                                 "mail_id",
                                 "reply_task",
                                 "reminder_enabled",
+                                "reminder_offsets_minutes",
                                 "category",
                                 "tags",
                                 "repeat",
@@ -2483,6 +2520,7 @@ Return every candidate in this batch."""
                                 "clear_end",
                                 "completed",
                                 "reminder_enabled",
+                                "reminder_offsets_minutes",
                                 "reply_task",
                                 "snoozed_until",
                                 "clear_snooze",

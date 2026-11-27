@@ -225,6 +225,22 @@ def _as_str_list(arguments: dict[str, Any], key: str, *, required: bool) -> list
     return items
 
 
+def _reminder_offsets(arguments: dict[str, Any]) -> list[int] | None:
+    value = arguments.get("reminder_offsets_minutes")
+    if value is None:
+        return None
+    if not isinstance(value, list):
+        raise ToolError("`reminder_offsets_minutes` must be a list of positive integers or null")
+    offsets: list[int] = []
+    for offset in cast(list[Any], value):
+        if not isinstance(offset, int) or isinstance(offset, bool) or offset <= 0:
+            raise ToolError(
+                "`reminder_offsets_minutes` must be a list of positive integers or null"
+            )
+        offsets.append(offset)
+    return sorted(set(offsets))
+
+
 def _page_number(arguments: dict[str, Any], key: str, default: int) -> int:
     value = arguments.get(key, default)
     if not isinstance(value, int) or isinstance(value, bool) or value < 0:
@@ -403,6 +419,11 @@ class ToolRegistry:
                         "type": "string",
                         "description": "Optional ISO-8601 end with offset.",
                     },
+                    "reminder_offsets_minutes": {
+                        "type": "array",
+                        "items": {"type": "integer", "minimum": 1},
+                        "description": "Optional reminder offsets before due_at, in minutes. Omit to use the default schedule.",
+                    },
                     "action_type": {
                         "type": "string",
                         "description": "Optional user-defined label; empty means unclassified.",
@@ -457,6 +478,16 @@ class ToolRegistry:
                         "description": "Complete and permanently remove this occurrence (true). It cannot be reopened; a recurring plan continues.",
                     },
                     "reminder_enabled": {"type": "boolean"},
+                    "reminder_offsets_minutes": {
+                        "anyOf": [
+                            {
+                                "type": "array",
+                                "items": {"type": "integer", "minimum": 1},
+                            },
+                            {"type": "null"},
+                        ],
+                        "description": "Reminder offsets in minutes before due_at. Set null to inherit the global or recurring-plan schedule.",
+                    },
                     "snoozed_until": {
                         "type": "string",
                         "description": "ISO-8601 time to remind again.",
@@ -841,6 +872,8 @@ class ToolRegistry:
             if due_at is None:
                 raise ToolError(self._service.t("recurrence.need_due"))
             extra["repeat"] = RepeatSchedule.model_validate(arguments["repeat"]).model_dump()
+        if "reminder_offsets_minutes" in arguments:
+            extra["reminder_offsets_minutes"] = _reminder_offsets(arguments)
         return (
             f"staged: schedule entry {summary!r} due {due_text} will be added on confirmation",
             PendingOperation(
@@ -877,6 +910,8 @@ class ToolRegistry:
             changes[field] = value
         if "tags" in arguments:
             changes["tags"] = _as_str_list(arguments, "tags", required=False)
+        if "reminder_offsets_minutes" in arguments:
+            changes["reminder_offsets_minutes"] = _reminder_offsets(arguments)
         new_start = target.due_at
         if "due_at" in arguments:
             due_raw = _as_optional_str(arguments, "due_at")

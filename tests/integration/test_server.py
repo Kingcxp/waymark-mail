@@ -8,6 +8,7 @@ from typing import Any, cast
 import pytest
 from fastapi.testclient import TestClient  # pyright: ignore[reportMissingTypeStubs]
 from mailflow.config import MailFlowConfig
+from mailflow.domain import ActionItem
 from mailflow.events import EventBus
 from mailflow.i18n import I18n
 from mailflow.pipeline import PipelineEngine
@@ -81,6 +82,36 @@ def test_snapshot_and_commands(clients: tuple[Any, Any]) -> None:
     response = authed.post("/commands", json={"line": "help"})
     assert response.status_code == 200
     assert response.json()["ok"] is True
+
+
+def test_action_reminder_offsets_reach_service(tmp_path: Any) -> None:
+    service = _service(tmp_path)
+    service.config_path = tmp_path / "config.toml"
+    captured: dict[str, Any] = {}
+
+    async def add_action(**values: Any) -> ActionItem:
+        captured["add"] = values
+        return ActionItem(item_id="created", mail_id="", summary=values["summary"], action_type="")
+
+    async def edit_action(item_id: str, **values: Any) -> ActionItem:
+        captured["edit"] = {"item_id": item_id, **values}
+        return ActionItem(item_id=item_id, mail_id="", summary="Updated", action_type="")
+
+    service_stub = cast(Any, service)
+    service_stub.add_action = add_action
+    service_stub.edit_action = edit_action
+    token = base64.b64encode(b"admin:secret").decode()
+    client = cast(Any, TestClient(create_app(service), headers={"Authorization": f"Basic {token}"}))
+
+    created = client.post(
+        "/actions",
+        json={"summary": "Submit form", "reminder_offsets_minutes": [120, 60]},
+    )
+    edited = client.put("/actions/task-1", json={"reminder_offsets_minutes": None})
+
+    assert created.status_code == edited.status_code == 200
+    assert captured["add"]["reminder_offsets_minutes"] == [120, 60]
+    assert captured["edit"]["reminder_offsets_minutes"] is None
 
 
 def test_settings_put_reports_validation_errors(clients: tuple[Any, Any], tmp_path: Any) -> None:

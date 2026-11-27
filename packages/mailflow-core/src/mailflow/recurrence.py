@@ -56,6 +56,8 @@ def occurrence(plan: ActionPlan, when: datetime, *, preview: bool = False) -> Ac
             "due_at": when,
             "due_end": when + duration if duration is not None else None,
             "completed_at": None,
+            # Recurring instances inherit the plan template until overridden.
+            "reminder_offsets_minutes": None,
             "reminder_key": "",
             "preview": preview,
         },

@@ -13,11 +13,13 @@ from mailflow.config import MailFlowConfig, NotifierConfig
 from mailflow.domain import (
     ActionItem,
     ActionOrigin,
+    ActionPlan,
     Attachment,
     MailAnalysis,
     NotificationCapabilities,
     NotificationImage,
     NotificationMessage,
+    RepeatSchedule,
     Urgency,
 )
 from mailflow.events import EventBus
@@ -223,6 +225,91 @@ async def test_deleting_one_task_keeps_distinct_task_at_same_time() -> None:
     service = make_service(storage)
     assert await service.delete_action(item.item_id)
     assert [a.item_id for a in await service.list_actions()] == ["other"]
+
+
+async def test_custom_reminder_offsets_catch_up_once_and_stale_failure_is_removed() -> None:
+    storage = MemoryStorage()
+    notifier = FakeNotifier()
+    service = make_service(storage, notifier)
+    item = await service.add_action(
+        "Submit report",
+        datetime.now(UTC) + timedelta(minutes=30),
+        reminder_offsets_minutes=[120, 60],
+    )
+    assert await service.runtime.run_reminder_tick() == 1
+    assert len(notifier.sent) == 1
+    assert await service.runtime.run_reminder_tick() == 0
+    keys = [key for key in storage.preferences if key.startswith("reminder.")]
+    assert any(key.endswith(".before.60") for key in keys)
+    assert any(
+        key.endswith(".before.120") and storage.preferences[key] == "covered" for key in keys
+    )
+
+    from mailflow.runtime import reminder_identity
+
+    stale_key = f"reminder.{reminder_identity(item)}.before.30"
+    await service.runtime.deliveries.update(
+        stale_key,
+        {
+            "kind": "text",
+            "target": "",
+            "option": "task_reminders",
+            "channel": "n0",
+            "item_id": item.item_id,
+            "key": stale_key,
+        },
+    )
+    await service.edit_action(item.item_id, reminder_offsets_minutes=[15])
+    assert await service.failed_deliveries() == []
+    assert stale_key not in await service.runtime.deliveries.read()
+
+
+async def test_recurring_occurrence_inherits_plan_reminder_and_can_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import mailflow.runtime as runtime_module
+
+    clock = datetime.now(UTC)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:
+            return clock.astimezone(tz)
+
+    monkeypatch.setattr(runtime_module, "datetime", Clock)
+    due = clock + timedelta(minutes=30)
+    notifier = FakeNotifier()
+    item = ActionItem(
+        item_id="daily.20260101T000000Z",
+        mail_id="",
+        summary="Take medicine",
+        action_type="health",
+        due_at=due,
+        reminder_offsets_minutes=[120],
+        plan_id="daily",
+    )
+    plan = ActionPlan(
+        plan_id="daily",
+        template=item.model_copy(update={"plan_id": "", "item_id": "template"}),
+        schedule=RepeatSchedule(frequency="daily"),
+        timezone="UTC",
+        last_occurrence=due,
+    )
+    occurrence = item.model_copy(update={"reminder_offsets_minutes": None})
+    storage = MemoryStorage()
+    service = make_service(storage, notifier)
+    service.config.general.daily_digest = False
+    await service.runtime.action_store.recurring.save([plan])
+    await storage.save_custom_action(occurrence)
+    assert await service.runtime.run_reminder_tick() == 1
+    assert len(notifier.sent) == 1
+    await service.edit_action(occurrence.item_id, reminder_offsets_minutes=[15])
+    clock += timedelta(minutes=20)
+    assert await service.runtime.run_reminder_tick() == 1
+    assert len(notifier.sent) == 2
+    clock += timedelta(minutes=20)
+    assert await service.runtime.run_reminder_tick() == 0
+    assert len(notifier.sent) == 2
 
 
 async def test_partial_failure_retries_only_failed_destination_after_restart() -> None:
