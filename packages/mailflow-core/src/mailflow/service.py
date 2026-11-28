@@ -1618,9 +1618,7 @@ class MailFlowService:
         offsets: list[int] = []
         for offset in cast(Sequence[Any], value):
             if not isinstance(offset, int) or isinstance(offset, bool) or offset <= 0:
-                raise translated_error(
-                    ValueError, self.t, "action.invalid_reminder_offsets"
-                )
+                raise translated_error(ValueError, self.t, "action.invalid_reminder_offsets")
             offsets.append(offset)
         return sorted(set(offsets))
 
