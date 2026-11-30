@@ -754,6 +754,7 @@ class NapCatProvisioner(GatewayFiles):
         self._docker_runs: dict[str, DockerLaunch] = {}
         self._download_cleanups: set[asyncio.Task[None]] = set()
         self._webui_ports: dict[str, int] = {}
+        self._webui_log_offsets: dict[str, int] = {}
         self._webui_credentials: dict[str, str] = {}
         self._qr_requested_at: dict[str, float] = {}
         self._bridges: dict[str, _OneBotEventBridge] = {}
@@ -1465,8 +1466,14 @@ class NapCatProvisioner(GatewayFiles):
             )
             self._docker_runs[instance_id] = docker_launch
 
+        log_offset = 0
+
         def _launch() -> subprocess.Popen[Any]:
+            nonlocal log_offset
             with open(log_file, "ab") as handle:
+                # The log is shared across launches; old WebUI addresses must
+                # not be reused while this process is still starting.
+                log_offset = handle.tell()
                 if docker_launch is not None:
                     command = docker_command
                     cwd = str(target.resolve())
@@ -1524,6 +1531,9 @@ class NapCatProvisioner(GatewayFiles):
         qr_file = target / "cache" / "qrcode.png"
         with contextlib.suppress(FileNotFoundError):
             qr_file.unlink()
+        self._webui_ports[instance_id] = webui_port
+        self._webui_credentials.pop(instance_id, None)
+        self._qr_requested_at.pop(instance_id, None)
         try:
             process = await launch_owned(
                 _launch,
@@ -1532,6 +1542,7 @@ class NapCatProvisioner(GatewayFiles):
         except OSError as exc:
             raise RuntimeError(f"failed to launch napcat {instance_id}: {exc}") from exc
         self._processes[instance_id] = process
+        self._webui_log_offsets[instance_id] = log_offset
         # the OneBot HTTP API only listens after the QQ session logs in;
         # wait for the process being alive + the WebUI port (6099) as the
         # readiness signal, and report the login requirement clearly
@@ -1549,6 +1560,9 @@ class NapCatProvisioner(GatewayFiles):
                     f"napcat {instance_id} exited early (code {process.returncode}); "
                     f"see {log_file}{self._tail_log(log_file)}"
                 )
+            await self._refresh_webui_port(instance_id)
+            webui_port = self._webui_ports[instance_id]
+            ready_port = webui_port
             if progress is not None:
                 remaining = max(0.0, deadline - asyncio.get_running_loop().time())
                 waiting_for = "QR code" if not ready_port else "WebUI"
@@ -1577,7 +1591,6 @@ class NapCatProvisioner(GatewayFiles):
                 f"see {log_file}{log_tail}"
             )
             raise RuntimeError(detail)
-        self._webui_ports[instance_id] = webui_port
         logger.info(
             "napcat %s: ready (WebUI :%d, OneBot HTTP on :%d after login)",
             instance_id,
@@ -1616,6 +1629,7 @@ class NapCatProvisioner(GatewayFiles):
         finally:
             await asyncio.to_thread(self._terminate, instance_id)
         self._webui_ports.pop(instance_id, None)
+        self._webui_log_offsets.pop(instance_id, None)
         self._webui_credentials.pop(instance_id, None)
         self._qr_requested_at.pop(instance_id, None)
 
@@ -1680,9 +1694,42 @@ class NapCatProvisioner(GatewayFiles):
             raise GatewaySetupError("gateway.napcat_webui_config")
         return cast(dict[str, Any], config)
 
+    async def _refresh_webui_port(self, instance_id: str) -> None:
+        # NapCat increments an occupied port without updating webui.json. Its
+        # startup log announces the actual listener, including late restarts.
+        offset = self._webui_log_offsets.get(instance_id)
+        process = self._processes.get(instance_id)
+        if offset is None or process is None:
+            return
+
+        def read_port() -> int | None:
+            try:
+                with (_instance_dir(instance_id) / "napcat.log").open("rb") as handle:
+                    end = handle.seek(0, os.SEEK_END)
+                    handle.seek(max(offset, end - 65536))
+                    output = handle.read(65536).decode("utf-8", errors="replace")
+            except OSError:
+                return None
+            matches = re.findall(
+                r"\[WebUi\] WebUi User Panel Url: http://(?:127\.0\.0\.1|localhost):"
+                r"(\d{1,5})/webui(?:[?\s]|$)",
+                output,
+            )
+            return int(matches[-1]) if matches else None
+
+        port = await asyncio.to_thread(read_port)
+        if process is not self._processes.get(instance_id):
+            return
+        if port is not None and 0 < port <= 65535 and port != self._webui_ports.get(instance_id):
+            self._webui_ports[instance_id] = port
+            self._webui_credentials.pop(instance_id, None)
+            self._qr_requested_at.pop(instance_id, None)
+            logger.info("napcat %s: WebUI listening on :%d", instance_id, port)
+
     async def _webui_request(
         self, client: httpx.AsyncClient, instance_id: str, config: dict[str, Any], action: str
     ) -> dict[str, Any]:
+        await self._refresh_webui_port(instance_id)
         port = self._webui_ports.get(instance_id) or config.get("port") or _WEBUI_PORT
         endpoint = f"http://127.0.0.1:{port}/api"
         credential = self._webui_credentials.get(instance_id)

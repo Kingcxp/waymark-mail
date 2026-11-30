@@ -506,6 +506,39 @@ async def test_archive_container_stop_and_cancel_keep_login_and_other_containers
     commands: list[list[str]] = []
     waiting = asyncio.Event()
     cancel_boot = False
+    active_webui_port = 0
+    configured_webui_port = 0
+    pending_log: Path | None = None
+    client_type = httpx.AsyncClient
+
+    def http_response(request: httpx.Request) -> httpx.Response:
+        if request.url.port != active_webui_port:
+            raise httpx.ConnectError("old WebUI port is closed", request=request)
+        if request.url.path == "/api/auth/login":
+            return httpx.Response(
+                200, json={"code": 0, "data": {"Credential": f"session-{active_webui_port}"}}
+            )
+        assert request.headers["Authorization"] == f"Bearer session-{active_webui_port}"
+        return httpx.Response(
+            200,
+            json={
+                "code": 0,
+                "data": {"isLogin": False, "qrcodeurl": "https://qq.example.test/login"},
+            },
+        )
+
+    def http_client(**kwargs: Any) -> httpx.AsyncClient:
+        return client_type(**kwargs, transport=httpx.MockTransport(http_response))
+
+    monkeypatch.setattr(gw_mod.httpx, "AsyncClient", http_client)
+
+    def announce_port(log_file: Path) -> None:
+        with log_file.open("ab") as handle:
+            handle.write(
+                (
+                    f"[NapCat] [WebUi] WebUi User Panel Url: http://127.0.0.1:{active_webui_port}/webui?token=private-token\n"
+                ).encode()
+            )
 
     async def docker(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(command, 0, "linux\n", "")
@@ -518,11 +551,22 @@ async def test_archive_container_stop_and_cancel_keep_login_and_other_containers
             return self.returncode
 
     def launch(command: list[str], **kwargs: Any) -> Any:
+        nonlocal active_webui_port, configured_webui_port, pending_log
         commands.append(command)
         name = command[command.index("--name") + 1]
         owner = command[command.index("--label") + 1].split("=", 1)[1]
         containers[name] = owner
         assert kwargs["env"].get("HOME") != str(_instance_dir("normal") / "profile")
+        config = json.loads((Path(kwargs["cwd"]) / "config" / "webui.json").read_text("utf-8"))
+        # NapCat can select another free port on restart without updating its
+        # configuration file. Its own startup output contains the actual port.
+        configured_webui_port = config["port"]
+        active_webui_port = configured_webui_port + (7 if len(commands) > 1 else 0)
+        log_file = Path(kwargs["cwd"]) / "napcat.log"
+        if len(commands) == 2:
+            pending_log = log_file
+        else:
+            announce_port(log_file)
         return Process()
 
     def subprocess_run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
@@ -544,12 +588,20 @@ async def test_archive_container_stop_and_cancel_keep_login_and_other_containers
         return Bridge()
 
     async def port_ready(port: int, wait_seconds: float = 2.0) -> bool:
+        nonlocal pending_log
         if port in {39999, 39998}:
             return False
         if cancel_boot:
             waiting.set()
             await asyncio.Event().wait()
-        return True
+        if pending_log is not None:
+            # While the new process is booting, yesterday's address must not
+            # override its configured port. The real listener appears later.
+            assert port == configured_webui_port
+            announce_port(pending_log)
+            pending_log = None
+            return False
+        return port == active_webui_port
 
     monkeypatch.setattr(archive_mod, "run_command", docker)
     monkeypatch.setattr(archive_mod, "terminate_process", terminate)
@@ -576,7 +628,16 @@ async def test_archive_container_stop_and_cancel_keep_login_and_other_containers
         if instance_id == "normal":
             result = await provisioner.start(instance_id, {"port": 39999 - index})
             assert result.status == "starting"
+            assert base64.b64decode(await provisioner.qr(instance_id)).startswith(b"\x89PNG")
+            # A late WebUI restart must invalidate the old login credential.
+            active_webui_port += 1
+            announce_port(target / "napcat.log")
+            assert base64.b64decode(await provisioner.qr(instance_id)).startswith(b"\x89PNG")
             await provisioner.stop(instance_id)
+            await provisioner.stop(instance_id)
+            result = await provisioner.start(instance_id, {"port": 39999 - index})
+            assert result.status == "starting"
+            assert base64.b64decode(await provisioner.qr(instance_id)).startswith(b"\x89PNG")
             await provisioner.stop(instance_id)
         else:
             cancel_boot = True
@@ -593,7 +654,7 @@ async def test_archive_container_stop_and_cancel_keep_login_and_other_containers
         assert config["network"]["httpServers"][0]["host"] == "127.0.0.1"
         assert config["network"]["httpClients"][0]["url"].endswith(":18321/onebot/event")
         assert containers == {"unrelated-bot": "other-owner"}
-    assert len(commands) == 2
+    assert len(commands) == 3
     for command in commands:
         assert command[0:2] == ["docker", "run"] and command[-1] == image
         assert "--network=host" in command and "--pull=never" in command
