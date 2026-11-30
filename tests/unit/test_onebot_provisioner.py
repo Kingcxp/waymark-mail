@@ -500,9 +500,14 @@ async def test_archive_container_stop_and_cancel_keep_login_and_other_containers
 ) -> None:
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(archive_mod.shutil, "which", _available_command)
-    monkeypatch.setattr(gw_mod, "_available_memory_mb", lambda: 4096.0)
     image = "sha256:" + "a" * 64
-    containers = {"unrelated-bot": "other-owner"}
+    containers = {"mailflow-napcat-unrelated": "other-owner"}
+    container_targets: dict[str, Path] = {
+        "mailflow-napcat-unrelated": tmp_path / "another-instance"
+    }
+    monkeypatch.setattr(
+        gw_mod, "_available_memory_mb", lambda: 512.0 if len(containers) > 1 else 4096.0
+    )
     commands: list[list[str]] = []
     waiting = asyncio.Event()
     cancel_boot = False
@@ -541,6 +546,29 @@ async def test_archive_container_stop_and_cancel_keep_login_and_other_containers
             )
 
     async def docker(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if command[1] == "ps":
+            return subprocess.CompletedProcess(command, 0, "\n".join(containers), "")
+        if command[1:3] == ["container", "inspect"]:
+            details = [
+                {
+                    "Id": name,
+                    "Name": "/" + name,
+                    "Config": {"Labels": {"io.mailflow.napcat.owner": containers[name]}},
+                    "Mounts": [
+                        {"Source": str(container_targets[name] / local), "Destination": remote}
+                        for local, remote in (
+                            ("config", "/app/napcat/config"),
+                            ("profile/.config/QQ", "/app/.config/QQ"),
+                        )
+                    ],
+                }
+                for name in command[3:]
+            ]
+            return subprocess.CompletedProcess(command, 0, json.dumps(details), "")
+        if command[1:3] == ["rm", "--force"]:
+            for name in command[3:]:
+                containers.pop(name)
+            return subprocess.CompletedProcess(command, 0, "", "")
         return subprocess.CompletedProcess(command, 0, "linux\n", "")
 
     class Process:
@@ -555,7 +583,12 @@ async def test_archive_container_stop_and_cancel_keep_login_and_other_containers
         commands.append(command)
         name = command[command.index("--name") + 1]
         owner = command[command.index("--label") + 1].split("=", 1)[1]
+        target = Path(kwargs["cwd"])
+        assert not any(container_targets[item] == target for item in containers), (
+            "Previous NapCat container still owns this login profile"
+        )
         containers[name] = owner
+        container_targets[name] = target
         assert kwargs["env"].get("HOME") != str(_instance_dir("normal") / "profile")
         config = json.loads((Path(kwargs["cwd"]) / "config" / "webui.json").read_text("utf-8"))
         # NapCat can select another free port on restart without updating its
@@ -633,11 +666,15 @@ async def test_archive_container_stop_and_cancel_keep_login_and_other_containers
             active_webui_port += 1
             announce_port(target / "napcat.log")
             assert base64.b64decode(await provisioner.qr(instance_id)).startswith(b"\x89PNG")
-            await provisioner.stop(instance_id)
-            await provisioner.stop(instance_id)
+            # After a host crash, the foreground Docker client is gone but its
+            # container may remain. Recover by persisted Docker ownership.
+            provisioner = NapCatProvisioner()
+            monkeypatch.setattr(provisioner, "ensure_bridge", bridge)
+            monkeypatch.setattr(provisioner, "_wait_http_port", port_ready)
             result = await provisioner.start(instance_id, {"port": 39999 - index})
             assert result.status == "starting"
             assert base64.b64decode(await provisioner.qr(instance_id)).startswith(b"\x89PNG")
+            await provisioner.stop(instance_id)
             await provisioner.stop(instance_id)
         else:
             cancel_boot = True
@@ -653,7 +690,7 @@ async def test_archive_container_stop_and_cancel_keep_login_and_other_containers
         config = json.loads((target / "config" / "onebot11.json").read_text("utf-8"))
         assert config["network"]["httpServers"][0]["host"] == "127.0.0.1"
         assert config["network"]["httpClients"][0]["url"].endswith(":18321/onebot/event")
-        assert containers == {"unrelated-bot": "other-owner"}
+        assert containers == {"mailflow-napcat-unrelated": "other-owner"}
     assert len(commands) == 3
     for command in commands:
         assert command[0:2] == ["docker", "run"] and command[-1] == image
@@ -870,7 +907,15 @@ async def test_qr_authentication_failure_and_cancel_can_recover(
     client_type = httpx.AsyncClient
 
     async def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/get_login_info":
+            return httpx.Response(503)
         assert request.url.port == 6099
+        if failure == "connect":
+            raise httpx.ConnectError("private-detail", request=request)
+        if failure == "timeout":
+            raise httpx.ReadTimeout("private-detail", request=request)
+        if failure == "http_error":
+            return httpx.Response(502)
         if request.url.path == "/api/auth/login":
             return httpx.Response(
                 200, json={"code": 0, "data": {"Credential": "private-credential"}}
@@ -894,9 +939,12 @@ async def test_qr_authentication_failure_and_cancel_can_recover(
     monkeypatch.setattr(gw_mod.httpx, "AsyncClient", client)
     for language in ("en", "zh-CN"):
         config.general.language = language
-        result = await manager.qr("napcat", "qq")
-        assert result == "ERROR: " + I18n(language).t("gateway.napcat_webui_auth")
-        assert "private-" not in result
+        for failure in ("auth", "connect", "timeout", "http_error"):
+            result = await manager.qr("napcat", "qq")
+            assert result == "ERROR: " + I18n(language).t(
+                f"gateway.napcat_webui_{failure}", port=6099, status=502
+            )
+            assert "private-" not in result
     failure = "cancel"
     task = asyncio.create_task(provisioner.qr("qq"))
     await asyncio.wait_for(refreshing.wait(), timeout=2)

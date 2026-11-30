@@ -1346,18 +1346,6 @@ class NapCatProvisioner(GatewayFiles):
                     "into QQ's process), but none was found on this machine. "
                     "Install QQ for your platform first."
                 )
-        else:
-            # NapCat launches the full QQ NT client (Electron): it needs
-            # roughly 1.5-2 GB of RAM. Refuse to start on hosts without
-            # enough free memory instead of letting the OOM killer take
-            # down the whole VM.
-            mem_mb = _available_memory_mb()
-            if mem_mb is not None and mem_mb < 1500:
-                raise RuntimeError(
-                    f"NapCat needs ~1.5-2 GB of free RAM (it runs the full "
-                    f"QQ client), but this host has only {mem_mb:.0f} MB "
-                    "available. Free memory or pick a lighter platform."
-                )
         # the AppImage (Linux) and the Shell package (Windows) both live in
         # the instance dir; on Linux the AppImage holds QQ + NapCat and
         # writes its cache/QR next to itself
@@ -1388,19 +1376,34 @@ class NapCatProvisioner(GatewayFiles):
         # instance never actually started — surface that as an error so the
         # user can clean it up instead of chasing a phantom login.
         managed = self._processes.get(instance_id)
-        if (
-            managed is not None
-            and managed.poll() is None
-            and await self._wait_http_port(port, wait_seconds=1.0)
-        ):
+        if managed is not None and managed.poll() is None:
+            logged_in = await self._wait_http(instance_id, wait_seconds=1.0)
             logger.info("napcat %s: reusing running gateway on :%d", instance_id, port)
             return GatewayInstance(
                 provider="napcat",
                 instance_id=instance_id,
-                status="running",
+                status="running" if logged_in else "starting",
                 endpoint=f"http://127.0.0.1:{port}",
                 extra={"port": port, "reused": True},
             )
+        if managed is not None:
+            await self.stop(instance_id)
+        docker_launch: DockerLaunch | None = None
+        if image:
+            docker_launch = DockerLaunch(target)
+            # A previous host may have lost its Popen handle while Docker kept
+            # QQ alive. Reclaim only this instance before probing its ports.
+            await docker_launch.recover_previous()
+        if not _IS_WINDOWS:
+            # Reclaim the old QQ process before measuring memory needed for
+            # its replacement, especially on small VMs. Reuse needs no extra RAM.
+            mem_mb = _available_memory_mb()
+            if mem_mb is not None and mem_mb < 1500:
+                raise RuntimeError(
+                    "NapCat needs ~1.5-2 GB of free RAM (it runs the full "
+                    f"QQ client), but this host has only {mem_mb:.0f} MB "
+                    "available. Free memory or pick a lighter platform."
+                )
         if await self._wait_http_port(port, wait_seconds=1.0):
             raise RuntimeError(
                 f"napcat {instance_id}: port {port} is still in use by an unmanaged process"
@@ -1457,10 +1460,8 @@ class NapCatProvisioner(GatewayFiles):
             }
         )
         log_file = data_dir / "napcat.log"
-        docker_launch: DockerLaunch | None = None
         docker_command: list[str] = []
-        if image:
-            docker_launch = DockerLaunch(target)
+        if docker_launch is not None:
             docker_command = docker_launch.command(
                 image, self._uins.get(instance_id, ""), dict(options.get("env") or {})
             )
@@ -1778,7 +1779,7 @@ class NapCatProvisioner(GatewayFiles):
             raise GatewaySetupError("gateway.napcat_login_stopped")
         config = self._webui_config(instance_id)
         state: dict[str, Any] | None = None
-        webui_unavailable = False
+        webui_error: GatewaySetupError | None = None
         if config.get("token") and not config.get("disableWebUI"):
             try:
                 async with httpx.AsyncClient(timeout=2.0, trust_env=False) as client:
@@ -1812,10 +1813,27 @@ class NapCatProvisioner(GatewayFiles):
             except httpx.HTTPStatusError as exc:
                 # Older packages may not expose the WebUI login API.
                 if exc.response.status_code != 404:
-                    raise GatewaySetupError("gateway.napcat_webui_unavailable") from exc
-            except httpx.RequestError:
-                webui_unavailable = True
-                logger.debug("napcat %s: WebUI not reachable yet", instance_id)
+                    raise GatewaySetupError(
+                        "gateway.napcat_webui_http_error",
+                        port=self._webui_ports.get(instance_id)
+                        or config.get("port")
+                        or _WEBUI_PORT,
+                        status=exc.response.status_code,
+                    ) from exc
+            except httpx.RequestError as exc:
+                port = self._webui_ports.get(instance_id) or config.get("port") or _WEBUI_PORT
+                webui_error = GatewaySetupError(
+                    "gateway.napcat_webui_timeout"
+                    if isinstance(exc, httpx.TimeoutException)
+                    else "gateway.napcat_webui_connect",
+                    port=port,
+                )
+                logger.warning(
+                    "napcat %s: WebUI on 127.0.0.1:%s failed (%s)",
+                    instance_id,
+                    port,
+                    type(exc).__name__,
+                )
             except (ValueError, TypeError, AttributeError) as exc:
                 raise GatewaySetupError("gateway.napcat_webui_response") from exc
         if state is None or (state.get("isLogin") is True and state.get("coreReady") is not False):
@@ -1827,8 +1845,8 @@ class NapCatProvisioner(GatewayFiles):
                 return _QR_LOGGED_IN
         self._uins.pop(instance_id, None)
         if state is not None:
-            if webui_unavailable:
-                raise GatewaySetupError("gateway.napcat_webui_unavailable")
+            if webui_error is not None:
+                raise webui_error
             # Ignore stale files after logout. Render the current QR locally,
             # without fetching or logging the URL containing login credentials.
             qr_url = str(state.get("qrcodeurl") or "")
@@ -1841,8 +1859,8 @@ class NapCatProvisioner(GatewayFiles):
         try:
             raw = await asyncio.to_thread(qr_file.read_bytes)
         except FileNotFoundError:
-            if webui_unavailable:
-                raise GatewaySetupError("gateway.napcat_webui_unavailable") from None
+            if webui_error is not None:
+                raise webui_error from None
             return ""
         except OSError as exc:
             raise GatewaySetupError("gateway.napcat_qr_read_failed") from exc

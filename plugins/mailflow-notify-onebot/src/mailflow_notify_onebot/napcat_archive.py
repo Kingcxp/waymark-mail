@@ -297,6 +297,66 @@ class DockerLaunch:
         self.owner = uuid.uuid4().hex
         self.name = f"mailflow-napcat-{self.owner[:12]}"
 
+    async def recover_previous(self) -> None:
+        """Release this profile's owned containers after a host crash.
+
+        Docker outlives its foreground client. Labels and bind mounts survive
+        losing the Python process; names or occupied ports alone are not proof
+        that a container belongs to this instance.
+        """
+        listed = await run_command(
+            docker_command(
+                ["docker", "ps", "--all", "--quiet", "--filter", f"label={_OWNER_LABEL}"]
+            ),
+            timeout_seconds=10.0,
+        )
+        if listed.returncode:
+            raise GatewaySetupError(
+                "gateway.napcat_docker_stop_failed", detail=listed.stderr.strip()
+            )
+        candidates = listed.stdout.split()
+        if not candidates:
+            return
+        inspected = await run_command(
+            docker_command(["docker", "container", "inspect", *candidates]), timeout_seconds=10.0
+        )
+        if inspected.returncode:
+            raise GatewaySetupError(
+                "gateway.napcat_docker_stop_failed", detail=inspected.stderr.strip()
+            )
+        expected = {
+            "/app/napcat/config": self.target / "config",
+            "/app/.config/QQ": self.target / "profile/.config/QQ",
+        }
+        owned: list[str] = []
+        try:
+            containers = cast(list[dict[str, Any]], json.loads(inspected.stdout))
+            for container in containers:
+                labels: dict[str, Any] = container.get("Config", {}).get("Labels") or {}
+                mounts = {
+                    item["Destination"]: Path(item["Source"])
+                    for item in container.get("Mounts", [])
+                }
+                if (
+                    labels.get(_OWNER_LABEL)
+                    and str(container.get("Name", "")).startswith("/mailflow-napcat-")
+                    and all(mounts.get(remote) == local for remote, local in expected.items())
+                ):
+                    owned.append(str(container["Id"]))
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            raise GatewaySetupError("gateway.napcat_docker_stop_failed") from exc
+        if owned:
+            logger.info(
+                "napcat: releasing %d previous container(s) for %s", len(owned), self.target.name
+            )
+            removed = await run_command(
+                docker_command(["docker", "rm", "--force", *owned]), timeout_seconds=15.0
+            )
+            if removed.returncode:
+                raise GatewaySetupError(
+                    "gateway.napcat_docker_stop_failed", detail=removed.stderr.strip()
+                )
+
     def command(self, image: str, uin: str, env: dict[str, Any]) -> list[str]:
         command = [
             "docker",
