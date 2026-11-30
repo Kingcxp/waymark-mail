@@ -415,7 +415,7 @@ async def test_failed_guide_cannot_save_and_can_be_cancelled(
                     )
                 ),
             )
-            await pilot.click("#guide-cancel")
+            assert await pilot.click("#guide-cancel")
             await until(pilot, lambda: results == [None])
             return
         key = (

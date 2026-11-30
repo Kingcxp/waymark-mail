@@ -353,7 +353,10 @@ async def _wait_ready(
                         if status["state"] in {"attached", "detached"}:
                             return current
                         if status["state"] == "stopping":
-                            raise SessionError("sessions.unavailable", name=info.name)
+                            _log_session(info, "Host stopped before startup completed")
+                            raise SessionError(
+                                "sessions.start_failed", name=info.name, log=str(info.log)
+                            )
                 await asyncio.sleep(0.1)
     except TimeoutError as exc:
         _log_session(info, "Host did not become ready within 60 seconds")

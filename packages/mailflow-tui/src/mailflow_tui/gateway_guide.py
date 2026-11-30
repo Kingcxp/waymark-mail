@@ -287,7 +287,7 @@ class GatewayGuideModal(ModalScreen[dict[str, Any] | None]):
         )
 
     def on_resize(self, _: events.Resize) -> None:
-        self.call_after_refresh(self._layout_actions)
+        self._layout_actions()
 
     def _layout_actions(self) -> None:
         actions = self.query_one_optional("#guide-actions", Horizontal)

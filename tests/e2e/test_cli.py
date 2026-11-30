@@ -349,12 +349,18 @@ sessions.host_main(sys.argv[1])
                 await asyncio.open_connection("127.0.0.1", info.port)
 
         host_code = """
-import sys
+import asyncio, sys
 from mailflow_tui.app import MailFlowApp
-from mailflow_tui.sessions import host_main
+from mailflow_tui.sessions import SessionHost, host_main
 def fail_mount(self):
     raise RuntimeError("simulated UI initialization failure")
+original_close = SessionHost.close
+async def slow_close(self):
+    self.stopping = True
+    await asyncio.sleep(0.5)
+    await original_close(self)
 MailFlowApp.on_mount = fail_mount
+SessionHost.close = slow_close
 host_main(sys.argv[1])
 """
         with pytest.raises(sessions.SessionError) as failure:
