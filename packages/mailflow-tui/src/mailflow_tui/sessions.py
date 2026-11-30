@@ -135,13 +135,23 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
-def _wait_for_exit(pid: int, *, cleanup_complete: bool = False) -> None:
+def _wait_for_exit(
+    pid: int,
+    *,
+    cleanup_complete: bool = False,
+    process: subprocess.Popen[bytes] | None = None,
+) -> None:
     # Cancelling asyncio.to_thread does not stop its synchronous work. Once
     # the host confirms service cleanup, such threads must not keep it alive.
     deadline = time.monotonic() + (2 if cleanup_complete else 10)
     terminated = False
     while True:
-        if os.name != "nt":
+        if process is not None:
+            # Popen owns this child's exit status. Reaping it through waitpid
+            # first makes Popen treat ECHILD as a successful exit on POSIX.
+            if process.poll() is not None:
+                return
+        elif os.name != "nt":
             with contextlib.suppress(ChildProcessError):
                 if os.waitpid(pid, cast(Any, os).WNOHANG)[0] == pid:
                     return
@@ -386,7 +396,7 @@ async def start_instance(
         # Only this newly created process may be stopped after a failed launch.
         if process is not None and process.poll() is None:
             with contextlib.suppress(OSError, SessionError, EOFError, TimeoutError):
-                await stop_instance(_read_info(info.path))
+                await stop_instance(_read_info(info.path), process=process)
             with contextlib.suppress(subprocess.TimeoutExpired):
                 await asyncio.to_thread(process.wait, timeout=5)
         if process is None or process.poll() is not None:
@@ -411,7 +421,9 @@ async def attach_instance(info: SessionInfo, *, takeover: bool = False) -> str:
     return result
 
 
-async def stop_instance(info: SessionInfo) -> None:
+async def stop_instance(
+    info: SessionInfo, *, process: subprocess.Popen[bytes] | None = None
+) -> None:
     reader, writer, _response = await connect(info, "stop")
     cleanup_complete = False
     try:
@@ -426,7 +438,9 @@ async def stop_instance(info: SessionInfo) -> None:
     finally:
         writer.close()
         await writer.wait_closed()
-    await asyncio.to_thread(_wait_for_exit, info.pid, cleanup_complete=cleanup_complete)
+    await asyncio.to_thread(
+        _wait_for_exit, info.pid, cleanup_complete=cleanup_complete, process=process
+    )
 
 
 class SessionHost:
