@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import io
 import json
@@ -564,6 +565,14 @@ async def test_archive_container_stop_and_cancel_keep_login_and_other_containers
         login = target / "profile" / ".config" / "QQ" / "saved-login"
         login.parent.mkdir(parents=True)
         login.write_text("keep", encoding="utf-8")
+        webui_file = target / "config" / "webui.json"
+        webui_file.parent.mkdir()
+        webui_file.write_text(
+            json.dumps(
+                {"token": "saved-webui-token", "autoLoginAccount": "123456", "enable2FA": True}
+            ),
+            encoding="utf-8",
+        )
         if instance_id == "normal":
             result = await provisioner.start(instance_id, {"port": 39999 - index})
             assert result.status == "starting"
@@ -577,6 +586,9 @@ async def test_archive_container_stop_and_cancel_keep_login_and_other_containers
             with pytest.raises(asyncio.CancelledError):
                 await task
         assert login.read_text("utf-8") == "keep"
+        webui = json.loads(webui_file.read_text("utf-8"))
+        assert webui["token"] == "saved-webui-token"
+        assert webui["autoLoginAccount"] == "123456" and webui["enable2FA"] is True
         config = json.loads((target / "config" / "onebot11.json").read_text("utf-8"))
         assert config["network"]["httpServers"][0]["host"] == "127.0.0.1"
         assert config["network"]["httpClients"][0]["url"].endswith(":18321/onebot/event")
@@ -656,24 +668,67 @@ async def test_explicit_source_and_existing_payload_remain_usable(
 
 @pytest.mark.asyncio
 async def test_qr_fresh_keeps_waiting(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """A recently updated QR keeps returning its payload (not logged in)."""
+    """Saved accounts can leave NapCat idle until QR login is requested."""
     monkeypatch.chdir(tmp_path)
-    instance = _instance_dir("A-Bot-NapCat-5baf4a")  # pyright: ignore[reportPrivateUsage]
+    instance_id = "A-Bot-NapCat-5baf4a"
+    instance = _instance_dir(instance_id)
     (instance / "cache").mkdir(parents=True, exist_ok=True)
+    (instance / "config").mkdir()
+    (instance / "config" / "webui.json").write_text(
+        json.dumps({"port": 6099, "token": "webui-secret"}), encoding="utf-8"
+    )
     qr_file = instance / "cache" / "qrcode.png"
-    qr_file.write_bytes(b"y" * 200)
-
+    qr_file.write_bytes(b"expired QR" * 40)
     prov = NapCatProvisioner()
+    prov._webui_ports[instance_id] = 6099  # pyright: ignore[reportPrivateUsage]
+    requests: list[str] = []
+    client_type = httpx.AsyncClient
+    login_state: dict[str, Any] = {"isLogin": False, "loginPhase": "idle", "qrcodeurl": ""}
 
-    # HTTP probe fails (no server) -> falls through to QR payload
-    def _dead_endpoint(iid: str) -> str:
-        return "http://127.0.0.1:1"
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request.url.path)
+        if request.url.port != 6099:
+            if login_state.get("isLogin"):
+                return httpx.Response(200, json={"retcode": 0, "data": {"user_id": 123456}})
+            raise httpx.ConnectError("OneBot only starts after login", request=request)
+        if request.url.path == "/api/auth/login":
+            assert json.loads(request.content) == {
+                "hash": hashlib.sha256(b"webui-secret.napcat").hexdigest()
+            }
+            return httpx.Response(200, json={"code": 0, "data": {"Credential": "session"}})
+        assert request.headers["Authorization"] == "Bearer session"
+        if request.url.path == "/api/QQLogin/RefreshQRcode":
+            return httpx.Response(200, json={"code": 0, "data": {"qrcodeurl": ""}})
+        assert request.url.path == "/api/QQLogin/CheckLoginStatus"
+        return httpx.Response(200, json={"code": 0, "data": login_state})
 
-    monkeypatch.setattr(prov, "_endpoint", _dead_endpoint)
+    def client(**kwargs: Any) -> httpx.AsyncClient:
+        return client_type(**kwargs, transport=httpx.MockTransport(respond))
 
-    result = await prov.qr("A-Bot-NapCat-5baf4a")
+    monkeypatch.setattr(gw_mod.httpx, "AsyncClient", client)
+    assert await prov.qr(instance_id) == ""
+    assert await prov.qr(instance_id) == ""
+    assert requests.count("/api/QQLogin/RefreshQRcode") == 1
+    login_state.update(
+        qrcodeurl="https://qq.example.test/scan?token=login-secret", loginPhase="waiting_qrcode"
+    )
+    result = await prov.qr(instance_id)
     assert result != "__MAILFLOW_LOGGED_IN__"
-    assert result  # the QR payload
+    assert base64.b64decode(result).startswith(b"\x89PNG\r\n\x1a\n")
+    from mailflow_tui.gateway_guide import _ascii_qr
+
+    rendered = _ascii_qr(result)
+    assert len(rendered.splitlines()) > 10 and "qr payload" not in rendered
+    assert "login-secret" not in rendered
+    assert requests.count("/api/auth/login") == 1
+    login_state.update(qrcodeurl="", qrLoginAccepted=True, loginPhase="initializing")
+    assert await prov.qr(instance_id) == ""
+    assert requests.count("/api/QQLogin/RefreshQRcode") == 1
+    login_state.update(isLogin=True, coreReady=False)
+    assert await prov.qr(instance_id) == ""
+    login_state.update(coreReady=True, loginPhase="ready")
+    assert await prov.qr(instance_id) == "__MAILFLOW_LOGGED_IN__"
+    assert json.loads((instance / "session.json").read_text("utf-8"))["uin"] == "123456"
 
 
 @pytest.mark.asyncio
@@ -728,6 +783,69 @@ async def test_qr_clears_cached_uin_when_logged_out(
     assert result != "__MAILFLOW_LOGGED_IN__"
     assert result  # QR payload returned
     assert "A-Bot-NapCat-5baf4a" not in prov._uins  # pyright: ignore[reportPrivateUsage]
+
+
+async def test_qr_authentication_failure_and_cancel_can_recover(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from mailflow.config import MailFlowConfig
+    from mailflow.gateway import GatewayManager
+    from mailflow.i18n import I18n
+    from mailflow.registry import ComponentRegistry, PluginRegistrar
+
+    monkeypatch.chdir(tmp_path)
+    instance = _instance_dir("qq")
+    (instance / "config").mkdir(parents=True)
+    (instance / "config" / "webui.json").write_text(
+        json.dumps({"port": 6099, "token": "private-webui-token"}), encoding="utf-8"
+    )
+    config = MailFlowConfig()
+    registry = ComponentRegistry()
+    provisioner = NapCatProvisioner()
+    PluginRegistrar(registry, config, "test").add_gateway_provisioner("napcat", lambda: provisioner)
+    manager = GatewayManager(config, registry, object())
+    failure = "auth"
+    refreshing = asyncio.Event()
+    client_type = httpx.AsyncClient
+
+    async def respond(request: httpx.Request) -> httpx.Response:
+        assert request.url.port == 6099
+        if request.url.path == "/api/auth/login":
+            return httpx.Response(
+                200, json={"code": 0, "data": {"Credential": "private-credential"}}
+            )
+        if failure == "auth":
+            # A successful HTTP request is not a successful WebUI login.
+            return httpx.Response(200, json={"code": -1, "message": "Unauthorized"})
+        if request.url.path.endswith("CheckLoginStatus"):
+            return httpx.Response(200, json={"code": 0, "data": {"isLogin": False}})
+        assert request.url.path.endswith("RefreshQRcode")
+        if failure == "cancel":
+            refreshing.set()
+            await asyncio.Event().wait()
+        return httpx.Response(
+            200, json={"code": 0, "data": {"qrcodeurl": "https://qq.example.test/login"}}
+        )
+
+    def client(**kwargs: Any) -> httpx.AsyncClient:
+        return client_type(**kwargs, transport=httpx.MockTransport(respond))
+
+    monkeypatch.setattr(gw_mod.httpx, "AsyncClient", client)
+    for language in ("en", "zh-CN"):
+        config.general.language = language
+        result = await manager.qr("napcat", "qq")
+        assert result == "ERROR: " + I18n(language).t("gateway.napcat_webui_auth")
+        assert "private-" not in result
+    failure = "cancel"
+    task = asyncio.create_task(provisioner.qr("qq"))
+    await asyncio.wait_for(refreshing.wait(), timeout=2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await provisioner.stop("qq")
+    failure = ""
+    result = await provisioner.qr("qq")
+    assert base64.b64decode(result).startswith(b"\x89PNG")
 
 
 async def _async_true() -> bool:

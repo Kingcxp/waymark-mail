@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -20,6 +21,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import httpx
+import segno
 from mailflow.bot_server import command_replies
 from mailflow.contracts import GatewayInstance
 from mailflow.errors import translated_error
@@ -752,6 +754,8 @@ class NapCatProvisioner(GatewayFiles):
         self._docker_runs: dict[str, DockerLaunch] = {}
         self._download_cleanups: set[asyncio.Task[None]] = set()
         self._webui_ports: dict[str, int] = {}
+        self._webui_credentials: dict[str, str] = {}
+        self._qr_requested_at: dict[str, float] = {}
         self._bridges: dict[str, _OneBotEventBridge] = {}
         self._tokens: dict[str, str] = {}
         # QQ numbers seen logged in per instance (from get_login_info);
@@ -834,30 +838,20 @@ class NapCatProvisioner(GatewayFiles):
 
     async def _probe_uin(self, instance_id: str) -> str:
         """The logged-in QQ number via get_login_info, or '' if not up."""
-        endpoints = [self._endpoint(instance_id)]
-        webui = self._webui_ports.get(instance_id)
-        webui_url = f"http://127.0.0.1:{webui}" if webui else ""
-        if webui_url and webui_url not in endpoints:
-            endpoints.append(webui_url)
-        async with httpx.AsyncClient(timeout=8.0) as client:
-            for endpoint in endpoints:
-                try:
-                    token = self._tokens.get(instance_id, "")
-                    request_options: dict[str, Any] = (
-                        {"headers": {"Authorization": f"Bearer {token}"}} if token else {}
-                    )
-                    login = await client.post(
-                        f"{endpoint}/get_login_info", json={}, **request_options
-                    )
-                    login.raise_for_status()
-                    payload = login.json()
-                    check_result(payload)
-                    data: Any = payload.get("data") or {}
-                    uin = str(data.get("user_id") or data.get("uin") or data.get("account") or "")
-                    if uin:
-                        return uin
-                except Exception:
-                    continue
+        async with httpx.AsyncClient(timeout=2.0) as client:
+            try:
+                token = self._tokens.get(instance_id, "")
+                headers = {"Authorization": f"Bearer {token}"} if token else {}
+                login = await client.post(
+                    f"{self._endpoint(instance_id)}/get_login_info", json={}, headers=headers
+                )
+                login.raise_for_status()
+                payload = login.json()
+                check_result(payload)
+                data: Any = payload.get("data") or {}
+                return str(data.get("user_id") or data.get("uin") or data.get("account") or "")
+            except (httpx.HTTPError, ValueError, TypeError, AttributeError, RuntimeError):
+                pass
         return ""
 
     async def _write_onebot_config(
@@ -1423,9 +1417,11 @@ class NapCatProvisioner(GatewayFiles):
         )
         webui_file = target / "config" / "webui.json"
         webui_file.parent.mkdir(parents=True, exist_ok=True)
-        webui_file.write_text(
-            json.dumps({"host": "127.0.0.1", "port": webui_port}), encoding="utf-8"
-        )
+        webui_config = self._webui_config(instance_id)
+        webui_config.update(host="127.0.0.1", port=webui_port)
+        if not webui_config.get("token"):
+            webui_config["token"] = secrets.token_urlsafe(24)
+        webui_file.write_text(json.dumps(webui_config), encoding="utf-8")
         bridge = await self.ensure_bridge(instance_id, options)
         # config for NapCat: HTTP server on the instance port plus the
         # httpClients entry pushing message events to the in-process
@@ -1581,7 +1577,7 @@ class NapCatProvisioner(GatewayFiles):
                 f"see {log_file}{log_tail}"
             )
             raise RuntimeError(detail)
-        self._webui_ports[instance_id] = ready_port
+        self._webui_ports[instance_id] = webui_port
         logger.info(
             "napcat %s: ready (WebUI :%d, OneBot HTTP on :%d after login)",
             instance_id,
@@ -1620,6 +1616,8 @@ class NapCatProvisioner(GatewayFiles):
         finally:
             await asyncio.to_thread(self._terminate, instance_id)
         self._webui_ports.pop(instance_id, None)
+        self._webui_credentials.pop(instance_id, None)
+        self._qr_requested_at.pop(instance_id, None)
 
     async def status(self, instance_id: str) -> GatewayInstance:
         endpoint = self._endpoint(instance_id)
@@ -1669,135 +1667,139 @@ class NapCatProvisioner(GatewayFiles):
             error="process not running",
         )
 
-    async def qr(self, instance_id: str) -> str:
-        """Login state for the guide.
-
-        NapCat writes its login QR to ``<workdir>/cache/qrcode.png`` (see
-        NAPCAT_WORKDIR) and refreshes it automatically when it expires.
-        Login is decided by the OneBot ``get_login_info`` probe (a user_id
-        means logged in), never by the presence/absence of a QR file.
-        Returns the base64 PNG (data URL stripped), the logged-in sentinel,
-        or '' when the QR file does not exist yet."""
-        qr_file = _instance_dir(instance_id) / "cache" / "qrcode.png"
-        # logged in? -> sentinel; a failed probe just means not yet ready.
-        # Probe the configured OneBot port first, then the WebUI port
-        # (NapCat also answers get_login_info there once a session is up).
-        # Log the probe target + status on change so a misconfigured port
-        # is visible in the guide instead of silently waiting forever.
-        logged_in = False
-        endpoints = [self._endpoint(instance_id)]
-        webui = self._webui_ports.get(instance_id)
-        webui_url = f"http://127.0.0.1:{webui}" if webui else ""
-        if webui_url and webui_url not in endpoints:
-            endpoints.append(webui_url)
-        probe = ""
-        async with httpx.AsyncClient(timeout=8.0) as client:
-            for endpoint in endpoints:
-                try:
-                    token = self._tokens.get(instance_id, "")
-                    request_options: dict[str, Any] = (
-                        {"headers": {"Authorization": f"Bearer {token}"}} if token else {}
-                    )
-                    login = await client.post(
-                        f"{endpoint}/get_login_info", json={}, **request_options
-                    )
-                    login.raise_for_status()
-                    payload = login.json()
-                    check_result(payload)
-                    login_data: Any = payload.get("data") or {}
-                    # accept any id field NapCat/OneBot variants emit
-                    # (user_id / uin / account); an empty dict = not yet
-                    logged_in = bool(
-                        login_data.get("user_id")
-                        or login_data.get("uin")
-                        or login_data.get("account")
-                    )
-                    probe = f"{endpoint} HTTP {login.status_code}"
-                    if logged_in:
-                        uin = str(
-                            login_data.get("user_id")
-                            or login_data.get("uin")
-                            or login_data.get("account")
-                            or ""
-                        )
-                        if uin:
-                            self._uins[instance_id] = uin
-                            _save_uin(instance_id, uin)
-                        break
-                except Exception as exc:
-                    probe = f"{endpoint} ERR {type(exc).__name__}"
-        # a probe that no longer sees a session means the account was
-        # logged out (or the stale process died): drop the cached QQ
-        # number so state never shows a phantom login
-        if not logged_in:
-            # drop the in-memory map, but KEEP the persisted session.json:
-            # a probe miss also happens while the child is still booting,
-            # and wiping the quick-login seed would force a QR rescan on
-            # the next relaunch even though the session is still on disk
-            self._uins.pop(instance_id, None)
-        if logged_in:
-            await self._sync_per_account_config(instance_id)
-        if probe != getattr(self, "_last_probe", None):
-            self._last_probe = probe
-            logger.debug(
-                "napcat %s: login probe -> %s (%s)",
-                instance_id,
-                "logged in" if logged_in else "waiting",
-                probe,
-            )
-            # also log which local ports answer get_login_info at all,
-            # so a misconfigured NapCat HTTP server is diagnosable
-            if not logged_in:
-                ports: list[int] = []
-                base = self._port_for(instance_id)
-                for candidate in list(range(base, base + 4)) + list(
-                    range(_WEBUI_PORT, _WEBUI_PORT + 4)
-                ):
-                    try:
-                        async with httpx.AsyncClient(timeout=1.5) as client:
-                            resp = await client.post(
-                                f"http://127.0.0.1:{candidate}/get_login_info", json={}
-                            )
-                        if resp.status_code < 500:
-                            ports.append(candidate)
-                    except Exception:
-                        continue
-                if ports:
-                    logger.info(
-                        "napcat %s: get_login_info answered on ports %s",
-                        instance_id,
-                        ports,
-                    )
-        if logged_in:
-            return _QR_LOGGED_IN
-        # NOTE: no stable-QR heuristic here — while waiting for a scan
-        # the QR file is equally stable, so it would falsely report
-        # 'logged in' before the user scanned. Login is only confirmed
-        # by the get_login_info probe above, or manually by the user via
-        # the guide's 'I'm logged in' button.
-        # not logged in: the QR png (refreshed by NapCat on expiry)
+    @staticmethod
+    def _webui_config(instance_id: str) -> dict[str, Any]:
+        config_file = _instance_dir(instance_id) / "config" / "webui.json"
         try:
-            raw = qr_file.read_bytes()
-        except OSError:
-            # diagnose why the QR is missing; the detail goes to the log,
-            # the guide only gets a user-facing hint (no log tail leaked
-            # into the UI)
-            logger.info(
-                "napcat %s: QR not ready yet (%s missing)",
-                instance_id,
-                qr_file,
-            )
-            return "ERROR: QR not ready yet — the QQ login screen is still loading"
-        if len(raw) < 100:
-            logger.info(
-                "napcat %s: QR file is empty/short (%d bytes)",
-                instance_id,
-                len(raw),
-            )
-            return "ERROR: QR is empty — the QQ login screen may not have rendered yet"
-        import base64 as _b64
+            config = json.loads(config_file.read_text("utf-8"))
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError) as exc:
+            raise GatewaySetupError("gateway.napcat_webui_config") from exc
+        if not isinstance(config, dict):
+            raise GatewaySetupError("gateway.napcat_webui_config")
+        return cast(dict[str, Any], config)
 
-        return _b64.b64encode(raw).decode("ascii")
+    async def _webui_request(
+        self, client: httpx.AsyncClient, instance_id: str, config: dict[str, Any], action: str
+    ) -> dict[str, Any]:
+        port = self._webui_ports.get(instance_id) or config.get("port") or _WEBUI_PORT
+        endpoint = f"http://127.0.0.1:{port}/api"
+        credential = self._webui_credentials.get(instance_id)
+        if not credential:
+            token_hash = hashlib.sha256((str(config["token"]) + ".napcat").encode()).hexdigest()
+            response = await client.post(f"{endpoint}/auth/login", json={"hash": token_hash})
+            if response.status_code in {401, 403}:
+                raise GatewaySetupError("gateway.napcat_webui_auth")
+            response.raise_for_status()
+            payload = response.json()
+            data: Any = payload.get("data") or {}
+            if payload.get("code") != 0 or not data.get("Credential"):
+                raise GatewaySetupError("gateway.napcat_webui_auth")
+            credential = str(data["Credential"])
+            self._webui_credentials[instance_id] = credential
+        response = await client.post(
+            f"{endpoint}/QQLogin/{action}",
+            json={},
+            headers={"Authorization": f"Bearer {credential}"},
+        )
+        if response.status_code in {401, 403}:
+            self._webui_credentials.pop(instance_id, None)
+            raise GatewaySetupError("gateway.napcat_webui_auth")
+        response.raise_for_status()
+        payload = response.json()
+        if payload.get("code") != 0:
+            # NapCat also reports expired credentials as HTTP 200 / code -1.
+            message = str(payload.get("message") or "").lower()
+            if any(word in message for word in ("unauthorized", "authorization", "token")):
+                self._webui_credentials.pop(instance_id, None)
+                raise GatewaySetupError("gateway.napcat_webui_auth")
+            raise GatewaySetupError("gateway.napcat_qr_request_failed")
+        return cast(dict[str, Any], payload.get("data") or {})
+
+    async def qr(self, instance_id: str) -> str:
+        """Request QR login through WebUI; use cached PNGs for older installations.
+
+        Saved accounts can prevent NapCat from requesting a QR automatically.
+        WebUI is available before OneBot, and uses separate authentication.
+        Never treat an open WebUI port or a cached account ID as a login.
+        """
+        import base64
+
+        process = self._processes.get(instance_id)
+        if process is not None and process.poll() is not None:
+            raise GatewaySetupError("gateway.napcat_login_stopped")
+        config = self._webui_config(instance_id)
+        state: dict[str, Any] | None = None
+        webui_unavailable = False
+        if config.get("token") and not config.get("disableWebUI"):
+            try:
+                async with httpx.AsyncClient(timeout=2.0, trust_env=False) as client:
+                    state = await self._webui_request(
+                        client, instance_id, config, "CheckLoginStatus"
+                    )
+                    phase = state.get("loginPhase")
+                    waiting_for_confirmation = state.get("qrLoginAccepted") or phase in {
+                        "qrcode_scanned",
+                        "initializing",
+                        "reconnecting",
+                    }
+                    if (
+                        not state.get("isLogin")
+                        and not waiting_for_confirmation
+                        and (
+                            not state.get("qrcodeurl")
+                            or state.get("isOffline")
+                            or state.get("loginError")
+                        )
+                    ):
+                        state["qrcodeurl"] = ""
+                        now = asyncio.get_running_loop().time()
+                        previous = self._qr_requested_at.get(instance_id)
+                        if previous is None or now - previous >= 15.0:
+                            self._qr_requested_at[instance_id] = now
+                            refreshed = await self._webui_request(
+                                client, instance_id, config, "RefreshQRcode"
+                            )
+                            state["qrcodeurl"] = refreshed.get("qrcodeurl") or ""
+            except httpx.HTTPStatusError as exc:
+                # Older packages may not expose the WebUI login API.
+                if exc.response.status_code != 404:
+                    raise GatewaySetupError("gateway.napcat_webui_unavailable") from exc
+            except httpx.RequestError:
+                webui_unavailable = True
+                logger.debug("napcat %s: WebUI not reachable yet", instance_id)
+            except (ValueError, TypeError, AttributeError) as exc:
+                raise GatewaySetupError("gateway.napcat_webui_response") from exc
+        if state is None or (state.get("isLogin") is True and state.get("coreReady") is not False):
+            uin = await self._probe_uin(instance_id)
+            if uin:
+                self._uins[instance_id] = uin
+                _save_uin(instance_id, uin)
+                await self._sync_per_account_config(instance_id)
+                return _QR_LOGGED_IN
+        self._uins.pop(instance_id, None)
+        if state is not None:
+            if webui_unavailable:
+                raise GatewaySetupError("gateway.napcat_webui_unavailable")
+            # Ignore stale files after logout. Render the current QR locally,
+            # without fetching or logging the URL containing login credentials.
+            qr_url = str(state.get("qrcodeurl") or "")
+            if qr_url and not state.get("isOffline") and not state.get("isLogin"):
+                return str(segno.make_qr(qr_url).png_data_uri(scale=4)).split(",", 1)[1]
+            if state.get("loginError"):
+                raise GatewaySetupError("gateway.napcat_login_rejected")
+            return ""
+        qr_file = _instance_dir(instance_id) / "cache" / "qrcode.png"
+        try:
+            raw = await asyncio.to_thread(qr_file.read_bytes)
+        except FileNotFoundError:
+            if webui_unavailable:
+                raise GatewaySetupError("gateway.napcat_webui_unavailable") from None
+            return ""
+        except OSError as exc:
+            raise GatewaySetupError("gateway.napcat_qr_read_failed") from exc
+        return base64.b64encode(raw).decode("ascii") if len(raw) >= 100 else ""
 
 
 __all__ = ["NapCatProvisioner"]

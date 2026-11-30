@@ -633,7 +633,10 @@ class GatewayGuideModal(ModalScreen[dict[str, Any] | None]):
                 # created yet, log tail). The first launch of an AppImage
                 # is slow (extract + QQ boot), so keep waiting — only log
                 # it once and do not abort the loop.
-                message = gateway_error_detail(
+                self._set_qr("")
+                last_qr = ""
+                self.query_one("#guide-logged-in", Button).disabled = True
+                message = error_detail(
                     service,
                     qr.removeprefix("ERROR:").strip(),
                     extra_secrets=secret_values(self._options),
@@ -656,6 +659,7 @@ class GatewayGuideModal(ModalScreen[dict[str, Any] | None]):
                 last_qr = qr
                 self._set_qr(_ascii_qr(qr))
                 self._log("INFO", self._t("tui.bots_guide_qr_scan", provider=self._provider))
+                self._set_status(self._t("tui.bots_guide_qr_scan"), "$ctp-yellow")
                 # QR on screen: the user can confirm the phone login
                 # manually if the automatic detection never fires
                 logged_btn = self.query_one_optional("#guide-logged-in", Button)
@@ -669,6 +673,8 @@ class GatewayGuideModal(ModalScreen[dict[str, Any] | None]):
                 )
             else:
                 self._set_qr("")
+                last_qr = ""
+                self.query_one("#guide-logged-in", Button).disabled = True
                 # no QR yet: keep the user informed instead of a blank box
                 if not self._logged_no_qr:
                     self._log("INFO", self._t("tui.bots_guide_qr_pending", provider=self._provider))

@@ -204,6 +204,7 @@ async def test_docker_setup_confirmation_password_and_qr_can_be_cancelled(
                 self.gateways = self
                 self.started = False
                 self.shutdowns = 0
+                self.qr_payload = "fake-qr-data"
 
             async def gateway_detect(self, provider: str) -> str:
                 return "gateway.napcat_archive"
@@ -222,7 +223,7 @@ async def test_docker_setup_confirmation_password_and_qr_can_be_cancelled(
                 return None
 
             async def gateway_qr(self, provider: str, instance_id: str) -> str:
-                return "fake-qr-data"
+                return self.qr_payload
 
             async def gateway_shutdown(self, provider: str, instance_id: str) -> None:
                 self.shutdowns += 1
@@ -264,6 +265,18 @@ async def test_docker_setup_confirmation_password_and_qr_can_be_cancelled(
                 assert await pilot.click("#sudo-prompt-ok")
                 await until(pilot, lambda: not guide.query_one("#guide-view-qr", Button).disabled)
                 assert field.value == "" and service.started
+                # A temporary failure hides the old QR; the same QR must render
+                # again once the endpoint recovers, without restarting the guide.
+                service.qr_payload = "ERROR: " + service.t("gateway.napcat_webui_unavailable")
+                guide._manual_login.set()  # pyright: ignore[reportPrivateUsage]
+                await until(pilot, lambda: guide.query_one("#guide-view-qr", Button).disabled)
+                assert guide.query_one("#guide-logged-in", Button).disabled
+                service.qr_payload = "fake-qr-data"
+                guide._manual_login.set()  # pyright: ignore[reportPrivateUsage]
+                await until(pilot, lambda: not guide.query_one("#guide-view-qr", Button).disabled)
+                assert service.t("tui.bots_guide_qr_scan") in str(
+                    guide.query_one("#guide-status", Static).render()
+                )
                 await pilot.resize_terminal(60, 24)
                 await until(
                     pilot,

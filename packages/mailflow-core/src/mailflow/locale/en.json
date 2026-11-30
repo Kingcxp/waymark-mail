@@ -3,6 +3,14 @@
   "name": "English",
   "messages": {
     "gateway": {
+      "napcat_webui_config": "Cannot read this instance's NapCat login settings. Check config/webui.json and its read permissions, then retry. Keep the saved QQ login data.",
+      "napcat_webui_auth": "NapCat management authentication failed. Check this instance's WebUI token. If two-step verification is enabled, complete login in the NapCat management page first.",
+      "napcat_webui_unavailable": "Cannot reach the NapCat login API yet; retrying. If this continues, check this instance's gateway log and management port.",
+      "napcat_webui_response": "The NapCat login API returned an unreadable response. Check that this instance's management port belongs to NapCat.",
+      "napcat_qr_request_failed": "NapCat could not generate a login QR code; retrying. If this continues, cancel and log in again, and check the QQ connection status in the gateway log.",
+      "napcat_login_stopped": "The NapCat process has exited, so login cannot continue. Check this instance's gateway log, then start it again.",
+      "napcat_login_rejected": "QQ login has not completed. Check your phone for a verification request. If no QR code appears, cancel and log in again.",
+      "napcat_qr_read_failed": "Cannot read this instance's QR image. Check the gateway cache directory's read permissions, then retry.",
       "telegram_no_install": "Telegram needs no local gateway installation. Setup checks the configured API address, bot token and webhook conflicts.",
       "napcat_retired": "NapCat has ended and its original downloads are unavailable. Automatic deployment uses the verified XingYunStar/NapCatQQ v4.18.42 archive. Existing installations and OneBot HTTP services remain supported.",
       "napcat_missing": "This instance's NapCat program is missing from {directory}. Run deployment again to download the release archive automatically, or connect an existing OneBot HTTP service. Saved login data is retained.",

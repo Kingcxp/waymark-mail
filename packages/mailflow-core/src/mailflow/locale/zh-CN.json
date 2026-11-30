@@ -3,6 +3,14 @@
   "name": "简体中文",
   "messages": {
     "gateway": {
+      "napcat_webui_config": "无法读取此实例的 NapCat 登录设置。请检查 config/webui.json 的内容和读取权限后重试；不要删除 QQ 登录数据。",
+      "napcat_webui_auth": "无法通过 NapCat 管理接口验证。请检查此实例的 WebUI 令牌；若启用了两步验证，请先在 NapCat 管理页面完成登录。",
+      "napcat_webui_unavailable": "暂时无法连接 NapCat 登录接口，正在重试。若持续出现，请检查此实例的网关日志和管理端口。",
+      "napcat_webui_response": "NapCat 登录接口返回了无法识别的内容。请确认此实例的管理端口连接的是 NapCat。",
+      "napcat_qr_request_failed": "NapCat 未能生成登录二维码，正在重试。若持续出现，请取消后重新登录，并检查网关日志中的 QQ 连接状态。",
+      "napcat_login_stopped": "NapCat 进程已退出，无法继续登录。请查看此实例的网关日志后重新启动。",
+      "napcat_login_rejected": "QQ 尚未完成登录。请检查手机上的验证提示；若仍未出现二维码，请取消后重新登录。",
+      "napcat_qr_read_failed": "无法读取此实例的二维码图片。请检查网关缓存目录的读取权限后重试。",
       "telegram_no_install": "Telegram 无需安装本地网关。接入时会检查所配置的接口地址、机器人令牌及 webhook 冲突。",
       "napcat_retired": "NapCat 已停止维护，原官方下载不可用。自动部署改用经过校验的 XingYunStar/NapCatQQ v4.18.42 归档；已有安装和 OneBot HTTP 服务继续可用。",
       "napcat_missing": "此实例在 {directory} 中的 NapCat 程序已缺失。重新部署即可自动下载归档，也可连接已有 OneBot HTTP 服务；已保存的登录数据会保留。",
