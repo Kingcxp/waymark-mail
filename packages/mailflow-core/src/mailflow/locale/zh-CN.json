@@ -2116,7 +2116,12 @@
       "sent_check_unsupported": "此邮件源无法核对已发送记录。请先在原邮箱核对，不要重复发送。",
       "sent_copy_failed": "邮件已发送，本地记录已保存，但未能保存原邮箱已发送副本。请检查已发送目录设置，不要再次发送。",
       "channel_mail_state": "邮件通知：{state}",
-      "channel_task_state": "待办提醒：{state}"
+      "channel_task_state": "待办提醒：{state}",
+      "channel_not_loaded": "渠道插件未加载，请检查是否已安装并启用。",
+      "channel_no_targets": "尚未设置接收目标或订阅，请添加目标或在聊天中订阅。",
+      "channel_unsupported": "此渠道不支持这类通知。",
+      "delivery_unverified": "配置已就绪，尚未验证实际投递。",
+      "remote_notifications_readonly": "正在显示服务端通知设置。请在服务端修改连接配置。"
     },
     "notifications": {
       "usage": "notifications <status|instant|important|tasks|quiet on/off [22:00 08:00]|check>"

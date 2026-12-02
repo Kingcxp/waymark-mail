@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 from mailflow.domain import MailRecord, Urgency
 from mailflow.errors import error_code
-from mailflow.notifications import format_mail, option_enabled, targets_of
+from mailflow.notifications import connection_configured, format_mail, option_enabled, targets_of
 from mailflow.permissions import require_admin
 
 if TYPE_CHECKING:
@@ -26,6 +26,51 @@ def in_quiet_hours(config: GeneralConfig, now: datetime | None = None) -> bool:
     clock = (now or datetime.now(UTC)).astimezone(ZoneInfo(config.timezone)).time()
     start, end = time.fromisoformat(config.quiet_start), time.fromisoformat(config.quiet_end)
     return start <= clock < end if start < end else clock >= start or clock < end
+
+
+def channel_states(service: MailFlowService) -> list[dict[str, Any]]:
+    """Configuration and loaded capability, without claiming a successful delivery."""
+    general = service.config.general
+    loaded = {
+        config.notifier_id: plugin for plugin, config in service.runtime.notification_channels()
+    }
+    rows: list[dict[str, Any]] = []
+    chat_providers = {"onebot", "telegram", "openwechat", "wechatpadpro", "whatsapp"}
+    for config in service.config.notifiers:
+        plugin = loaded.get(config.notifier_id)
+        targets = targets_of(config)
+        reason = ""
+        if not config.enabled:
+            reason = service.t("experience.channel_disabled")
+        elif plugin is None:
+            reason = service.t("experience.channel_not_loaded")
+        elif config.provider in chat_providers and not connection_configured(config):
+            reason = service.t("experience.delivery_incomplete")
+        elif config.provider in chat_providers | {"smtp"} and not targets:
+            reason = service.t("experience.channel_no_targets")
+        row: dict[str, Any] = {
+            "id": config.notifier_id,
+            "provider": config.provider,
+            "enabled": config.enabled,
+            "urgency": config.minimum_urgency.value,
+            "targets": targets,
+            "connection": reason or service.t("experience.delivery_unverified"),
+        }
+        for name, switch, method in (
+            ("mail", "mail_notifications", "notify"),
+            ("tasks", "task_reminders", "push_text"),
+        ):
+            problem = reason
+            if not problem and not getattr(general, switch):
+                problem = service.t("experience.global_disabled")
+            if not problem and not option_enabled(config.options, switch):
+                problem = service.t("experience.channel_disabled")
+            if not problem and not callable(getattr(plugin, method, None)):
+                problem = service.t("experience.channel_unsupported")
+            row[name] = not problem
+            row["reason" if name == "mail" else "task_reason"] = problem
+        rows.append(row)
+    return rows
 
 
 async def preferences(service: MailFlowService, values: dict[str, Any]) -> dict[str, Any]:
@@ -83,33 +128,7 @@ async def preferences(service: MailFlowService, values: dict[str, Any]) -> dict[
         "quiet_start": general.quiet_start,
         "quiet_end": general.quiet_end,
         "quiet_now": in_quiet_hours(general),
-        "channels": [
-            {
-                "id": n.notifier_id,
-                "enabled": n.enabled,
-                "mail": n.enabled
-                and general.mail_notifications
-                and option_enabled(n.options, "mail_notifications"),
-                "tasks": n.enabled
-                and general.task_reminders
-                and option_enabled(n.options, "task_reminders"),
-                "reason": service.t("experience.channel_disabled")
-                if not n.enabled
-                else service.t("experience.global_disabled")
-                if not general.mail_notifications
-                else service.t("experience.channel_disabled")
-                if not option_enabled(n.options, "mail_notifications")
-                else "",
-                "task_reason": service.t("experience.channel_disabled")
-                if not n.enabled
-                else service.t("experience.global_disabled")
-                if not general.task_reminders
-                else service.t("experience.channel_disabled")
-                if not option_enabled(n.options, "task_reminders")
-                else "",
-            }
-            for n in service.config.notifiers
-        ],
+        "channels": channel_states(service),
     }
 
 

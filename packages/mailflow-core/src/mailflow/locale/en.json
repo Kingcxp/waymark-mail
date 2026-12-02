@@ -2116,7 +2116,12 @@
       "sent_check_unsupported": "This source cannot check sent mail. Check the mailbox before attempting another send.",
       "sent_copy_failed": "Mail was sent and recorded locally, but its mailbox sent copy could not be saved. Check the sent folder settings; do not send it again.",
       "channel_mail_state": "Mail notifications: {state}",
-      "channel_task_state": "Task reminders: {state}"
+      "channel_task_state": "Task reminders: {state}",
+      "channel_not_loaded": "The channel plugin is not loaded. Check that it is installed and enabled.",
+      "channel_no_targets": "No recipient or subscription is configured. Add a recipient or subscribe in the chat.",
+      "channel_unsupported": "This channel does not support this notification type.",
+      "delivery_unverified": "Configured; delivery has not been tested.",
+      "remote_notifications_readonly": "Showing server notification settings. Edit connections on the server."
     },
     "notifications": {
       "usage": "notifications <status|instant|important|tasks|quiet on/off [22:00 08:00]|check>"

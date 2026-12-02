@@ -468,6 +468,7 @@ class NotificationPreferencesScreen(WorkflowScreen):
     def __init__(self, service: MailFlowService) -> None:
         super().__init__(service)
         self.busy = False
+        self.read_only = bool(getattr(service, "remote", False))
         self._bindings.bind("ctrl+s", "save", self.t("tui.btn_save"))
 
     def action_save(self) -> None:
@@ -530,12 +531,18 @@ class NotificationPreferencesScreen(WorkflowScreen):
 
     async def load_data(self) -> None:
         state = await self.service.workspace_call("notification_preferences")
+        if self.read_only:
+            for control in self.query("Input, Select, Checkbox, Button"):
+                control.disabled = control.id != "notification-back"
+            self.status(self.t("experience.remote_notifications_readonly"))
         self.query_one("#notification-preset", Select).value = state["preset"]
         self.query_one("#quiet-enabled", Checkbox).value = state["quiet_enabled"]
         self.query_one("#quiet-start", Input).value = state["quiet_start"]
         self.query_one("#quiet-end", Input).value = state["quiet_end"]
         for name in ("quiet-start", "quiet-end"):
-            self.query_one("#" + name, Input).disabled = not state["quiet_enabled"]
+            self.query_one("#" + name, Input).disabled = (
+                self.read_only or not state["quiet_enabled"]
+            )
         self.query_one("#notification-state", TextArea).load_text(
             "\n".join(
                 c["id"]
@@ -562,14 +569,14 @@ class NotificationPreferencesScreen(WorkflowScreen):
         if event.button.id == "notification-back":
             if not self.busy:
                 self.dismiss(None)
-        elif not self.busy:
+        elif not self.busy and not self.read_only:
             self.busy = True
             self.run_worker(self.operate(str(event.button.id)), exit_on_error=False)
 
     def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
         if event.checkbox.id == "quiet-enabled":
-            self.query_one("#quiet-start", Input).disabled = not event.value
-            self.query_one("#quiet-end", Input).disabled = not event.value
+            self.query_one("#quiet-start", Input).disabled = self.read_only or not event.value
+            self.query_one("#quiet-end", Input).disabled = self.read_only or not event.value
 
     async def operate(self, ident: str) -> None:
         buttons = list(self.query(Button))

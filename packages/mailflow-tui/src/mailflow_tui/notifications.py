@@ -160,6 +160,7 @@ class NotificationsPane(Vertical):
         self._mutating = False
         self._checking = False
         self._statuses: dict[str, str] = {}
+        self._remote_channels: list[dict[str, Any]] = []
 
     def _urgency_options(self) -> list[tuple[str, str]]:
         return [
@@ -185,6 +186,17 @@ class NotificationsPane(Vertical):
 
     def _all_notifiers(self) -> list[dict[str, Any]]:
         """Every configured notifier (all providers, not just IM)."""
+        if getattr(self._service, "remote", False):
+            return [
+                {
+                    "notifier_id": row["id"],
+                    "provider": row["provider"],
+                    "enabled": row["enabled"],
+                    "urgency": row["urgency"],
+                    "options": {"targets": row["targets"]},
+                }
+                for row in self._remote_channels
+            ]
         out: list[dict[str, Any]] = []
         for notifier in self._service.config.notifiers:
             out.append(
@@ -289,15 +301,6 @@ class NotificationsPane(Vertical):
         self._ensure_columns()
         self._render_rows()
         self._sync_selection_controls()
-        if getattr(self._service, "remote", False):
-            self.query_one("#notifications-status", Static).update(
-                self._service.t(
-                    "remote.unsupported", operation=self._service.t("tui.tab_notifications")
-                )
-            )
-            for control in self.query(Button):
-                control.disabled = True
-            return
         # Probing reports connection state without starting or logging in.
         self.run_worker(self._check_all(), exclusive=True, group="notif-check", exit_on_error=False)
         self._timer = self.set_interval(self._PROBE_INTERVAL, self.check_if_visible)
@@ -367,7 +370,7 @@ class NotificationsPane(Vertical):
         """Show saved state; a failed save must not flip the state button."""
         if getattr(self._service, "remote", False):
             for control in self.query(Button):
-                control.disabled = True
+                control.disabled = control.id != "notif-more" or self._mutating
             return
         index = self._selected_index()
         for ident in ("notif-add", "notif-edit", "notif-more"):
@@ -392,7 +395,7 @@ class NotificationsPane(Vertical):
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         event.stop()
-        if event.button.disabled or self._mutating or getattr(self._service, "remote", False):
+        if event.button.disabled or self._mutating:
             return
         if event.button.id == "notif-more":
             self._open_menu()
@@ -421,8 +424,17 @@ class NotificationsPane(Vertical):
                 (self._service.t("ux.failed_deliveries"), "notif-failed"),
             ]
         )
-        if not self._checking and any(n.enabled for n in self._service.config.notifiers):
-            choices.append((self._service.t("tui.notifications_check"), "notif-check"))
+        if not self._checking:
+            choices.append(
+                (
+                    self._service.t(
+                        "tui.btn_refresh"
+                        if getattr(self._service, "remote", False)
+                        else "tui.notifications_check"
+                    ),
+                    "notif-check",
+                )
+            )
         if index is not None:
             choices.append((self._service.t("tui.notifications_remove"), "notif-delete"))
 
@@ -481,7 +493,13 @@ class NotificationsPane(Vertical):
     def _start_action(
         self, action: str, notifier_id: str | None = None, urgency: str | None = None
     ) -> None:
-        if self._mutating or getattr(self._service, "remote", False):
+        if self._mutating:
+            return
+        if getattr(self._service, "remote", False) and action not in {
+            "notif-check",
+            "notif-preferences",
+            "notif-failed",
+        }:
             return
         self._mutating = True
         self._sync_selection_controls()
@@ -831,14 +849,22 @@ class NotificationsPane(Vertical):
         )
 
     async def _check_all(self, *, show_status: bool = False) -> None:
-        if getattr(self._service, "remote", False):
-            return
         if self._checking:
             return
         self._checking = True
         try:
-            with redact_operation_logs(self._service):
-                await self._check_connections(show_status=show_status)
+            if getattr(self._service, "remote", False):
+                state = await self._service.workspace_call("notification_preferences")
+                self._remote_channels = state["channels"]
+                self._render_rows({row["id"]: row["connection"] for row in state["channels"]})
+                self.query_one("#notifications-status", Static).update(
+                    self._service.t("experience.remote_notifications_readonly")
+                )
+            else:
+                with redact_operation_logs(self._service):
+                    await self._check_connections(show_status=show_status)
+        except Exception as exc:
+            self._show_error(exc)
         finally:
             self._checking = False
 
@@ -860,7 +886,7 @@ class NotificationsPane(Vertical):
                     probe = self._service.registry.probe(ComponentKind.NOTIFIER, provider)
                     try:
                         if probe is not None:
-                            return await probe(options, self._service.t)
+                            return await asyncio.wait_for(probe(options, self._service.t), 25)
                         return await NotifierProbe.probe(provider, options, self._service.t)
                     except Exception as exc:
                         return error_message(self._service, exc)

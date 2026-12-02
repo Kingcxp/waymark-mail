@@ -790,3 +790,29 @@ async def test_reminder_preview_tracks_receipts_snooze_and_disabled_channels() -
         "reminder_preview", {"item": item.model_dump(mode="json")}
     )
     assert not preview["times"] and not preview["channels"] and preview["reason"]
+
+
+async def test_notification_status_distinguishes_configuration_and_capability() -> None:
+    from mailflow.notification_policy import preferences
+    from mailflow_notify_console.plugin import ConsoleNotifier
+
+    service = make_service(MemoryStorage())
+    console = NotifierConfig(notifier_id="console", provider="console")
+    chat = NotifierConfig(notifier_id="qq", provider="onebot", options={"http_url": "http://fake"})
+    missing = NotifierConfig(notifier_id="missing", provider="missing")
+    service.config.notifiers = [console, chat, missing]
+    await service.runtime.reconfigure_notifiers(
+        [ConsoleNotifier(), cast(Any, FakeNotifier())], [console, chat]
+    )
+    rows = (await preferences(service, {}))["channels"]
+    assert rows[0]["mail"] and rows[0]["tasks"]
+    assert rows[0]["connection"] == service.t("experience.delivery_unverified")
+    assert not rows[1]["tasks"] and rows[1]["task_reason"] == service.t(
+        "experience.channel_no_targets"
+    )
+    assert rows[2]["reason"] == service.t("experience.channel_not_loaded")
+    chat.options["targets"] = ["group:42"]
+    rows = (await preferences(service, {}))["channels"]
+    assert rows[1]["tasks"] and not rows[1]["mail"]
+    service.config.general.task_reminders = False
+    assert all(not row["tasks"] for row in (await preferences(service, {}))["channels"])

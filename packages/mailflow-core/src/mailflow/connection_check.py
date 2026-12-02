@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 from mailflow.contracts import MessageSource, ReplyPreflightSource
 from mailflow.domain import ComponentKind
 from mailflow.errors import error_text
-from mailflow.notifications import connection_configured, targets_of
+from mailflow.notification_policy import channel_states
 from mailflow.permissions import require_admin
 
 if TYPE_CHECKING:
@@ -37,7 +37,7 @@ async def check_connections(
         await probe(
             ComponentKind.MAIL_SOURCE,
             account.provider,
-            account.options,
+            {**account.options, "email": account.email},
             f"accounts[{index}]",
             service.t("experience.receiving", name=account.account_id),
         )
@@ -45,7 +45,7 @@ async def check_connections(
         sending = "experience.send_unavailable"
         if isinstance(source, ReplyPreflightSource):
             try:
-                await source.check_reply_ready()
+                await asyncio.wait_for(source.check_reply_ready(), 25)
                 sending = "experience.send_configured"
             except Exception as exc:
                 rows.append(
@@ -73,6 +73,7 @@ async def check_connections(
             f"llms[{index}]",
             model.name or model.llm_id,
         )
+    states = {row["id"]: row for row in channel_states(service)}
     for index, channel in enumerate(service.config.notifiers):
         await probe(
             ComponentKind.NOTIFIER,
@@ -84,11 +85,7 @@ async def check_connections(
         rows.append(
             {
                 "name": channel.notifier_id,
-                "message": service.t(
-                    "experience.delivery_configured"
-                    if channel.enabled and connection_configured(channel) and targets_of(channel)
-                    else "experience.delivery_incomplete"
-                ),
+                "message": states[channel.notifier_id]["connection"],
                 "settings": f"notifiers[{index}]",
             }
         )

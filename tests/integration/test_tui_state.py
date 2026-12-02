@@ -1355,6 +1355,22 @@ async def test_console_chat_keeps_work_and_input_across_tabs_and_language(host: 
             assert prompt.value == ""
             from mailflow_tui.console import ConsoleSearchScreen
 
+            if getattr(view, "remote", False):
+                from mailflow_tui.notifications import NotificationsPane
+                from mailflow_tui.workspace_screens import NotificationPreferencesScreen
+
+                app.query_one(TabbedContent).active = "tab-notifications"
+                notifications = app.query_one(NotificationsPane)
+                await notifications._check_all()
+                assert not notifications.query_one("#notif-more", Button).disabled
+                notifications._start_action("notif-preferences", None)
+                await until(pilot, lambda: isinstance(app.screen, NotificationPreferencesScreen))
+                await settle(pilot)
+                assert app.screen.query_one("#notification-save", Button).disabled
+                await pilot.click(app.screen.query_one("#notification-back", Button))
+                app.query_one(TabbedContent).active = "tab-console"
+                await pilot.pause()
+
             prompt.value = "Keep this unfinished draft"
             pane.run_worker(pane._run_conversation_action("search"))
             await until(pilot, lambda: isinstance(app.screen, ConsoleSearchScreen))
