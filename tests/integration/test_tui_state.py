@@ -1353,6 +1353,21 @@ async def test_console_chat_keeps_work_and_input_across_tabs_and_language(host: 
             assert prompt.value == "a multiline\nnote"
             await pilot.press("down")
             assert prompt.value == ""
+            from mailflow_tui.console import ConsoleSearchScreen
+
+            prompt.value = "Keep this unfinished draft"
+            pane.run_worker(pane._run_conversation_action("search"))
+            await until(pilot, lambda: isinstance(app.screen, ConsoleSearchScreen))
+            search = app.screen
+            search.query_one("#console-search-text", Input).value = "incoming notification"
+            await pilot.click(search.query_one("#console-search-run", Button))
+            await until(pilot, lambda: search.query_one(DataTable).row_count == 1)
+            await pilot.click(search.query_one("#console-search-quote", Button))
+            await until(pilot, lambda: not isinstance(app.screen, ConsoleSearchScreen))
+            assert prompt.value == "Keep this unfinished draft"
+            assert pane.view.quote is not None
+            assert "incoming notification" in pane.view.quote.text
+            prompt.value = ""
             await view.console_clear()
             await pane.refresh_messages()
             prompt.focus()

@@ -1961,7 +1961,17 @@
       "reminder_disabled": "已关闭",
       "reminder_global_default": "沿用全局提醒设置",
       "reminder_plan_default": "沿用周期计划设置",
-      "reminder_none_selected": "未选择提醒时间"
+      "reminder_none_selected": "未选择提醒时间",
+      "task_details": "分类、标签和补充信息",
+      "preview_reminders": "预览提醒时间",
+      "preview_disabled": "此待办已关闭提醒。",
+      "preview_undated": "填写时间后才能安排提醒。",
+      "preview_paused": "此周期计划已暂停。",
+      "preview_global_off": "通知设置中的待办提醒已关闭。",
+      "preview_no_channel": "没有可发送待办提醒的已启用渠道，请在通知页配置。",
+      "preview_none": "有效时间范围内没有尚未发送的提醒。",
+      "preview_channels": "通知渠道：{channels}",
+      "preview_estimate": "以上为预计时间；发送时需要服务运行且渠道连接正常。"
     },
     "sync": {
       "cursor_invalid": "邮箱同步位置已变化或无法验证，请在“邮件工具 → 同步邮件”中选择同步范围。已有邮件不会删除。",
@@ -2337,7 +2347,14 @@
       "open_console": "打开控制台",
       "model_settings": "模型设置",
       "file_cache_limit": "这个文件太大，无法暂存在控制台。请到邮件页下载，或在设置中导出备份。",
-      "refresh": "刷新消息"
+      "refresh": "刷新消息",
+      "search": "查找消息",
+      "search_all": "全部消息",
+      "search_conversation": "对话消息",
+      "search_notifications": "通知消息",
+      "search_retention": "查找当前服务保留的消息。服务重启后，这些消息不再保留。",
+      "search_count": "找到 {count} 条消息",
+      "invalid_date": "请填写有效日期（年-月-日）。"
     },
     "migration": {
       "import_title": "导入旧配置",

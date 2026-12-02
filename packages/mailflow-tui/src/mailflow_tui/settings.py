@@ -1504,7 +1504,7 @@ class EntryFormScreen(ModalScreen[dict[str, Any] | None]):
             "live.com": "outlook",
             "msn.com": "outlook",
         }.get(domain)
-        choice = self.query_one_optional("#extra-preset", Select)
+        choice = cast(Select[str] | None, self.query_one_optional("#extra-preset", Select))
         if preset and choice is not None and choice.value != preset:
             with choice.prevent(Select.Changed):
                 choice.value = preset

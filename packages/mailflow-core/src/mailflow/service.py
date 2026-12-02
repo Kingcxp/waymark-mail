@@ -3883,7 +3883,7 @@ Return every candidate in this batch."""
         self._assistant_chats.pop(actor, None)
         return actor
 
-    async def console_messages(self, channel: str = "", **page: int) -> dict[str, Any]:
+    async def console_messages(self, channel: str = "", **page: Any) -> dict[str, Any]:
         return await self.console.read(channel, **page)
 
     async def console_send(

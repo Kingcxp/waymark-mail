@@ -1961,7 +1961,17 @@
       "reminder_disabled": "Off",
       "reminder_global_default": "Using global reminder settings",
       "reminder_plan_default": "Using recurring plan settings",
-      "reminder_none_selected": "No reminder times selected"
+      "reminder_none_selected": "No reminder times selected",
+      "task_details": "Category, tags and details",
+      "preview_reminders": "Preview reminders",
+      "preview_disabled": "Reminders are disabled for this task.",
+      "preview_undated": "Set a date to schedule a reminder.",
+      "preview_paused": "This recurring plan is paused.",
+      "preview_global_off": "Task reminders are disabled in notification settings.",
+      "preview_no_channel": "No enabled channel can send task reminders. Configure one in Notifications.",
+      "preview_none": "No unsent reminder remains in the valid time window.",
+      "preview_channels": "Channels: {channels}",
+      "preview_estimate": "Expected times; delivery also requires a running service and a working connection."
     },
     "sync": {
       "cursor_invalid": "The mailbox sync position has changed or cannot be verified. Choose a sync range in Mail tools → Sync mail. Existing mail is kept.",
@@ -2337,7 +2347,14 @@
       "open_console": "Open console",
       "model_settings": "Model settings",
       "file_cache_limit": "This file is too large to keep in the Console. Download it from Mail or export a backup in Settings.",
-      "refresh": "Refresh messages"
+      "refresh": "Refresh messages",
+      "search": "Find messages",
+      "search_all": "All messages",
+      "search_conversation": "Conversation",
+      "search_notifications": "Notifications",
+      "search_retention": "Searches messages retained by this service. They are cleared when the service restarts.",
+      "search_count": "{count} matching messages",
+      "invalid_date": "Enter a valid date (YYYY-MM-DD)."
     },
     "migration": {
       "import_title": "Import old settings",

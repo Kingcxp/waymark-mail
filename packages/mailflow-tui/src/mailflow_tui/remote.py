@@ -393,7 +393,7 @@ class RemoteServiceAdapter:
         return self.events.on(event, handler)
 
     # -- reads -----------------------------------------------------------------
-    async def console_messages(self, channel: str = "", **page: int) -> dict[str, Any]:
+    async def console_messages(self, channel: str = "", **page: Any) -> dict[str, Any]:
         return await self.client.console_messages(channel, **page)
 
     async def console_send(self, text: str, **options: Any) -> ConsoleMessage:

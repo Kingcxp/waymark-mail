@@ -82,6 +82,10 @@ class UserWorkflows:
         from mailflow.connection_check import check_connections
         from mailflow.notification_policy import preferences
 
+        if action == "reminder_preview":
+            from mailflow.notification_policy import reminder_preview
+
+            return await reminder_preview(self.service, values)
         if action == "notification_preferences":
             return await preferences(self.service, values)
         if action == "connection_check":

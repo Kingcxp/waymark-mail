@@ -269,7 +269,7 @@ class RemoteClient:
 
     # -- service-like surface ----------------------------------------------------
 
-    async def console_messages(self, channel: str = "", **page: int) -> dict[str, Any]:
+    async def console_messages(self, channel: str = "", **page: Any) -> dict[str, Any]:
         from urllib.parse import urlencode
 
         result: dict[str, Any] = await self._request(

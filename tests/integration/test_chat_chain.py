@@ -855,6 +855,29 @@ async def test_console_plain_text_quote_confirmation_and_cancellation() -> None:
         await settled()
         apply.assert_awaited_once()
         assert await service.storage.get_preference("chat.request_results") is None
+        for index in range(105):
+            await service.console.append(
+                ConsoleMessage(role="notification", text=f"Recent {index}")
+            )
+        assert all(
+            row["text"] != "Invoice" for row in (await service.console_messages())["messages"]
+        )
+        found = await service.console_messages(search="invoice", kind="notifications")
+        assert [row["id"] for row in found["messages"]] == [notification.id]
+        assert not (await service.console_messages(search="invoice", until="2000-01-01"))[
+            "messages"
+        ]
+        assert not (await service.console_messages(search="invoice", kind="conversation"))[
+            "messages"
+        ]
+        private = await service.console_messages(search="delete this", kind="conversation")
+        assert private["messages"]
+        with permission_scope(
+            PermissionContext(provider="server", sender="other", chat_id="other", is_admin=True)
+        ):
+            assert not (await service.console_messages(search="delete this", kind="conversation"))[
+                "messages"
+            ]
         await service.console_clear()
         assert not (await service.console_messages())["messages"]
         await service.console_send("delete this", request_id="request", quote_id=notification.id)

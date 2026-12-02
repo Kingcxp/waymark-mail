@@ -271,15 +271,16 @@ class SQLiteStorage:
         condition = " WHERE " + " AND ".join(clauses) if clauses else ""
         offset, limit = max(0, query.offset), min(500, max(1, query.limit))
 
+        def matches_record(value: str) -> bool:
+            return query.text_matches(searchable_record_text(MailRecord.model_validate_json(value)))
+
         def read_page() -> MailPage:
             conn = self._check_conn()
             conn.create_function("casefold", 1, fold)
             conn.create_function(
                 "mail_text_matches",
                 1,
-                lambda value: query.text_matches(
-                    searchable_record_text(MailRecord.model_validate_json(value))
-                ),
+                matches_record,
             )
             order = "received_ts DESC, record_id"
             if query.sort == "urgency":

@@ -752,3 +752,41 @@ async def test_image_retry_keeps_successful_text_images_and_targets() -> None:
     assert [text for target, text in notifier.texts if target == "group:1"] == first
     assert [text for target, text in notifier.texts if target == "group:2"] == first
     assert summary in "".join(first)
+
+
+async def test_reminder_preview_tracks_receipts_snooze_and_disabled_channels() -> None:
+    from mailflow.runtime import reminder_identity
+
+    storage = MemoryStorage()
+    service = make_service(storage, FakeNotifier())
+    service.config.notifiers = [config for _, config in service.runtime.notification_channels()]
+    due = datetime.now(UTC) + timedelta(hours=3)
+    item = await service.add_action("Call", due, reminder_offsets_minutes=[120, 60])
+    preview = await service.workspace_call(
+        "reminder_preview", {"item": item.model_dump(mode="json")}
+    )
+    assert [datetime.fromisoformat(value) for value in preview["times"]] == [
+        due - timedelta(hours=2),
+        due - timedelta(hours=1),
+    ]
+    await storage.set_preference(f"reminder.{reminder_identity(item)}.before.120", "sent")
+    preview = await service.workspace_call(
+        "reminder_preview", {"item": item.model_dump(mode="json")}
+    )
+    assert len(preview["times"]) == 1
+    item.snoozed_until = due - timedelta(minutes=20)
+    preview = await service.workspace_call(
+        "reminder_preview", {"item": item.model_dump(mode="json")}
+    )
+    assert datetime.fromisoformat(preview["times"][0]) == item.snoozed_until
+    item.reminder_enabled = False
+    preview = await service.workspace_call(
+        "reminder_preview", {"item": item.model_dump(mode="json")}
+    )
+    assert not preview["times"] and preview["reason"]
+    item.reminder_enabled = True
+    service.config.general.task_reminders = False
+    preview = await service.workspace_call(
+        "reminder_preview", {"item": item.model_dump(mode="json")}
+    )
+    assert not preview["times"] and not preview["channels"] and preview["reason"]

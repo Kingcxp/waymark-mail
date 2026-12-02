@@ -8,10 +8,11 @@ import re
 from collections import OrderedDict, deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from hashlib import sha256
 from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field
 
@@ -212,6 +213,10 @@ class ConsoleInbox:
         after: int = 0,
         before: int = 0,
         limit: int = 100,
+        search: str = "",
+        since: str = "",
+        until: str = "",
+        kind: str = "all",
     ) -> dict[str, Any]:
         channel = self.channel(channel)
         owner = self.owner()
@@ -232,10 +237,27 @@ class ConsoleInbox:
             ),
             key=lambda row: row.sequence,
         )[-MESSAGE_LIMIT:]
+        try:
+            start = date.fromisoformat(since) if since else None
+            end = date.fromisoformat(until) if until else None
+        except ValueError as exc:
+            raise translated_error(ValueError, self.service.t, "console.invalid_date") from exc
+        zone = ZoneInfo(self.service.config.general.timezone)
+        keyword = search.strip().casefold()
         eligible = [
             row
             for row in rows
-            if (not after or row.revision > after) and (not before or row.sequence < before)
+            if (not after or row.revision > after)
+            and (not before or row.sequence < before)
+            and (
+                not keyword
+                or keyword in row.text.casefold()
+                or any(keyword in str(f.get("filename", "")).casefold() for f in row.files)
+            )
+            and (start is None or row.at.astimezone(zone).date() >= start)
+            and (end is None or row.at.astimezone(zone).date() <= end)
+            and (kind != "notifications" or row.role == "notification")
+            and (kind != "conversation" or row.role != "notification")
         ]
         limit = max(1, min(limit, MESSAGE_LIMIT))
         page = eligible if after else eligible[-limit:]
@@ -245,6 +267,7 @@ class ConsoleInbox:
             "cursor": self.revision,
             "messages": [r.model_dump(mode="json") for r in page],
             "has_more": len(eligible) > len(page),
+            "total": len(eligible),
             "oldest": rows[0].sequence if rows else 0,
             "cleared": cutoff,
             "channels": self.channels(),

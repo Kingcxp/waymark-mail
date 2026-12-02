@@ -329,9 +329,22 @@ def create_app(service: MailFlowService) -> FastAPI:
         after: int = 0,
         before: int = 0,
         limit: int = 100,
+        search: str = "",
+        since: str = "",
+        until: str = "",
+        kind: str = "all",
         _: None = Depends(guard),
     ) -> Any:
-        return await service.console_messages(channel, after=after, before=before, limit=limit)
+        return await service.console_messages(
+            channel,
+            after=after,
+            before=before,
+            limit=limit,
+            search=search,
+            since=since,
+            until=until,
+            kind=kind,
+        )
 
     @app.post("/console/messages")
     async def console_send(body: dict[str, Any], _: None = Depends(guard)) -> Any:

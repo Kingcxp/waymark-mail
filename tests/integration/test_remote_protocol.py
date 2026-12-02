@@ -84,7 +84,11 @@ async def test_remote_console_reconnect_is_private_and_does_not_resend(
         assert [row["text"] for row in (await reconnected.console_messages())["messages"]] == [
             "a private note"
         ]
-        assert not (await other.console_messages())["messages"]
+        assert (await reconnected.console_messages(search="private", kind="conversation"))[
+            "total"
+        ] == 1
+        assert not (await reconnected.console_messages(until="2000-01-01"))["messages"]
+        assert not (await other.console_messages(search="private"))["messages"]
         await client.console_control("clear")
         assert not (await reconnected.console_messages())["messages"]
     finally:

@@ -12,7 +12,7 @@ from textual.app import ComposeResult
 from textual.containers import Horizontal, ScrollableContainer, Vertical
 from textual.markup import escape
 from textual.screen import ModalScreen
-from textual.widgets import Button, Checkbox, Select, SelectionList, Static
+from textual.widgets import Button, Checkbox, Collapsible, Select, SelectionList, Static
 
 from mailflow_tui.action_types import ActionTypeField
 from mailflow_tui.labels import error_detail
@@ -75,15 +75,6 @@ class TodoCreateModal(ModalScreen[bool]):
                 yield Static(
                     self._t("interface.timezone", zone=self._service.config.general.timezone)
                 )
-                yield Static(self._t("recurrence.category"), classes="todo-label")
-                yield AssistedInput(
-                    self._service,
-                    self._item.category if self._item else "",
-                    id="todo-category",
-                    mode="choice",
-                )
-                yield Static(self._t("recurrence.tags"), classes="todo-label")
-                yield Input(value=", ".join(self._item.tags) if self._item else "", id="todo-tags")
                 if self._item is not None and self._item.plan_id:
                     yield Checkbox(
                         self._t("recurrence.whole_plan"),
@@ -114,12 +105,6 @@ class TodoCreateModal(ModalScreen[bool]):
                         id="todo-month-day",
                         allow_blank=False,
                     )
-                yield Static(self._t("tui.todo_notes_label"), classes="todo-label")
-                yield Input(id="todo-notes")
-                yield Static(self._t("tui.todo_location_label"), classes="todo-label")
-                yield Input(id="todo-location")
-                yield Static(self._t("tui.todo_url_label"), classes="todo-label")
-                yield Input(id="todo-url")
                 yield Checkbox(
                     self._t("ux.reminder_enabled"),
                     value=self._item.reminder_enabled if self._item else True,
@@ -165,6 +150,30 @@ class TodoCreateModal(ModalScreen[bool]):
                             allow_blank=False,
                         )
                         yield Button(self._t("recurrence.reminder_add"), id="todo-reminder-add")
+                yield Button(
+                    self._t("recurrence.preview_reminders"),
+                    id="todo-preview-reminders",
+                    variant="primary",
+                )
+                yield Static("", id="todo-reminder-preview", markup=False)
+                with Collapsible(title=self._t("recurrence.task_details"), collapsed=True):
+                    yield Static(self._t("recurrence.category"), classes="todo-label")
+                    yield AssistedInput(
+                        self._service,
+                        self._item.category if self._item else "",
+                        id="todo-category",
+                        mode="choice",
+                    )
+                    yield Static(self._t("recurrence.tags"), classes="todo-label")
+                    yield Input(
+                        value=", ".join(self._item.tags) if self._item else "", id="todo-tags"
+                    )
+                    yield Static(self._t("tui.todo_notes_label"), classes="todo-label")
+                    yield Input(id="todo-notes")
+                    yield Static(self._t("tui.todo_location_label"), classes="todo-label")
+                    yield Input(id="todo-location")
+                    yield Static(self._t("tui.todo_url_label"), classes="todo-label")
+                    yield Input(id="todo-url")
                 if self._mail_id or (self._item is not None and self._item.mail_id):
                     yield Checkbox(
                         self._t("ux.reply_task"),
@@ -181,6 +190,66 @@ class TodoCreateModal(ModalScreen[bool]):
             with Horizontal(id="todo-create-buttons"):
                 yield Button(self._t("tui.btn_save"), id="todo-save", variant="success")
                 yield Button(self._t("tui.btn_cancel"), id="todo-cancel", variant="default")
+
+    async def _preview_reminders(self) -> None:
+        output = self.query_one("#todo-reminder-preview", Static)
+        try:
+            zone = ZoneInfo(self._service.config.general.timezone)
+            item = (
+                self._item.model_copy(deep=True)
+                if self._item is not None
+                else ActionItem(
+                    item_id="preview", mail_id=self._mail_id, summary="", action_type=""
+                )
+            )
+            for field, ident in (("due_at", "todo-due"), ("due_end", "todo-due-end")):
+                raw = self.query_one("#" + ident, Input).value.strip()
+                setattr(
+                    item,
+                    field,
+                    datetime.strptime(raw, "%Y-%m-%d %H:%M").replace(tzinfo=zone) if raw else None,
+                )
+            item.reminder_enabled = self.query_one("#todo-reminder", Checkbox).value
+            item.reminder_offsets_minutes = self._reminder_offsets()
+            frequency = str(cast(Select[str], self.query_one("#todo-repeat", Select)).value)
+            whole = (
+                self._item is None
+                or not self._item.plan_id
+                or self.query_one("#todo-whole-plan", Checkbox).value
+            )
+            month = str(cast(Select[str], self.query_one("#todo-month-day", Select)).value)
+            data = await self._service.workspace_call(
+                "reminder_preview",
+                {
+                    "item": item.model_dump(mode="json"),
+                    "whole_plan": whole,
+                    "repeat": {
+                        "frequency": frequency,
+                        "weekdays": cast(
+                            SelectionList[int], self.query_one("#todo-weekdays", SelectionList)
+                        ).selected,
+                        "month_day": int(month) if month else None,
+                    }
+                    if frequency != "once"
+                    else None,
+                },
+            )
+            lines = [self._t("interface.timezone", zone=data["timezone"])]
+            lines.extend(
+                datetime.fromisoformat(value).strftime("%Y-%m-%d %H:%M") for value in data["times"]
+            )
+            if data["channels"]:
+                lines.append(
+                    self._t("recurrence.preview_channels", channels=", ".join(data["channels"]))
+                )
+            if data["reason"]:
+                lines.append(data["reason"])
+            lines.append(self._t("recurrence.preview_estimate"))
+            output.update("\n".join(lines))
+        except ValueError:
+            output.update(self._t("tui.todo_invalid_due"))
+        except Exception as exc:
+            output.update(error_detail(self._service, exc))
 
     async def on_mount(self) -> None:
         self.query_one("#todo-summary", Input).focus()  # pyright: ignore[reportUnknownMemberType]
@@ -201,6 +270,15 @@ class TodoCreateModal(ModalScreen[bool]):
             return
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "todo-preview-reminders":
+            event.stop()
+            self.run_worker(
+                self._preview_reminders(),
+                group="reminder-preview",
+                exclusive=True,
+                exit_on_error=False,
+            )
+            return
         if event.button.id == "todo-save":
             self.run_worker(self._save(), group="todo-save", exit_on_error=False)
         elif event.button.id == "todo-cancel":
@@ -222,13 +300,20 @@ class TodoCreateModal(ModalScreen[bool]):
             self.query_one(f"#todo-{key}").display = visible
             self.query_one(f"#todo-{key}-label").display = visible
 
+    def _clear_reminder_preview(self) -> None:
+        preview = self.query_one_optional("#todo-reminder-preview", Static)
+        if preview is not None:
+            preview.update("")
+
     def on_select_changed(self, event: Select.Changed) -> None:
+        self._clear_reminder_preview()
         if event.select.id == "todo-repeat":
             self._repeat_visibility()
         elif event.select.id == "todo-reminder-mode":
             self._reminder_visibility()
 
     def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
+        self._clear_reminder_preview()
         if event.checkbox.id == "todo-whole-plan":
             self._repeat_visibility()
             if self._item is not None:
@@ -246,6 +331,7 @@ class TodoCreateModal(ModalScreen[bool]):
             self._reminder_visibility()
 
     def on_input_changed(self, event: Input.Changed) -> None:
+        self._clear_reminder_preview()
         if event.input.id == "todo-due":
             self._reminder_visibility()
 

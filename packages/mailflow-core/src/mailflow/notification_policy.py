@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime, time, timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
@@ -226,3 +226,121 @@ async def flush_mail(runtime: MailFlowRuntime) -> None:
     await storage.set_preference(
         "notifications.deferred", json.dumps([r for r in rows if r in retained])
     )
+
+
+async def reminder_preview(service: MailFlowService, values: dict[str, Any]) -> dict[str, Any]:
+    """Read the same reminder windows and receipts used by the scheduler."""
+    from mailflow.domain import ActionItem, ActionPlan, RepeatSchedule, reminder_end, to_utc
+    from mailflow.recurrence import occurrence, occurrence_on
+    from mailflow.runtime import reminder_identity, reminder_times
+
+    item = ActionItem.model_validate(values["item"])
+    config = service.config.general
+    now = datetime.now(UTC)
+    zone = ZoneInfo(config.timezone)
+    plans = await service.action_plans()
+    plan = next((p for p in plans if p.plan_id == item.plan_id), None)
+    whole = bool(values.get("whole_plan"))
+    if whole and values.get("repeat"):
+        plan = ActionPlan(
+            plan_id=item.plan_id or "preview-plan",
+            template=item,
+            schedule=RepeatSchedule.model_validate(values["repeat"]),
+            timezone=config.timezone,
+            paused=plan.paused if plan else False,
+            skipped=plan.skipped if plan else [],
+        )
+        item = item.model_copy(update={"plan_id": plan.plan_id})
+    policy = await preferences(service, {})
+    active = {
+        config.notifier_id
+        for notifier, config in service.runtime.notification_channels()
+        if callable(getattr(notifier, "push_text", None))
+    }
+    channels = [row["id"] for row in policy["channels"] if row["tasks"] and row["id"] in active]
+    result: dict[str, Any] = {
+        "times": [],
+        "channels": channels,
+        "timezone": config.timezone,
+        "reason": "",
+    }
+    reason = (
+        "preview_disabled"
+        if item.completed_at is not None or not item.reminder_enabled
+        else "preview_undated"
+        if item.due_at is None
+        else "preview_paused"
+        if plan is not None and plan.paused
+        else "preview_global_off"
+        if not config.task_reminders
+        else "preview_no_channel"
+        if not channels
+        else ""
+    )
+    if reason:
+        result["reason"] = service.t("recurrence." + reason)
+        return result
+    candidates = [item]
+    if whole and plan is not None and item.due_at is not None:
+        start = max(now.astimezone(zone).date(), item.due_at.astimezone(zone).date())
+        for offset in range(367):
+            when = occurrence_on(plan, start + timedelta(days=offset))
+            if when is None or when <= now or when == to_utc(item.due_at):
+                continue
+            future = occurrence(plan, when)
+            if future.item_id not in plan.skipped:
+                candidates.append(future)
+            if len(candidates) >= 4:
+                break
+    times: set[datetime] = set()
+    for candidate in candidates:
+        if candidate.due_at is None or reminder_end(candidate, config.timezone) <= now:
+            continue
+        scheduled = candidate
+        if plan is not None and candidate.reminder_offsets_minutes is None:
+            scheduled = candidate.model_copy(
+                update={"reminder_offsets_minutes": plan.template.reminder_offsets_minutes}
+            )
+        if (
+            scheduled.reminder_offsets_minutes is not None
+            and candidate.snoozed_until is None
+            and to_utc(candidate.due_at) <= now
+        ):
+            continue
+        windows = reminder_times(
+            scheduled,
+            config.timezone,
+            config.reminder_days_before,
+            config.reminder_hour,
+            config.reminder_minute,
+            recurring_default=bool(candidate.plan_id),
+        )
+        if candidate.snoozed_until is not None:
+            windows = [
+                (to_utc(candidate.snoozed_until), "snooze." + candidate.snoozed_until.isoformat())
+            ]
+        past = sorted((when, kind) for when, kind in windows if when <= now)
+        windows = past[-1:] + [(when, kind) for when, kind in windows if when > now]
+        for when, kind in windows:
+            if candidate.reminder_after is not None and when <= to_utc(candidate.reminder_after):
+                continue
+            key = f"reminder.{reminder_identity(candidate)}.{kind}"
+            legacy = f"reminder.{candidate.item_id}.{candidate.due_at.date().isoformat()}.{kind}"
+            if await service.storage.get_preference(key) or (
+                candidate.snoozed_until is None and await service.storage.get_preference(legacy)
+            ):
+                continue
+            when = max(now, when)
+            if in_quiet_hours(config, when):
+                local = when.astimezone(zone)
+                end = time.fromisoformat(config.quiet_end)
+                resume = local.replace(hour=end.hour, minute=end.minute, second=0, microsecond=0)
+                if resume <= local:
+                    resume += timedelta(days=1)
+                when = to_utc(resume)
+            if when < reminder_end(candidate, config.timezone):
+                times.add(when)
+    result["times"] = [when.astimezone(zone).isoformat() for when in sorted(times)[:3]]
+    if not times:
+        result["reason"] = service.t("recurrence.preview_none")
+    return result

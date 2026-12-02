@@ -403,7 +403,7 @@ class AttachmentLibraryScreen(WorkflowScreen):
             success, skipped = 0, 0
             errors: list[str] = []
             self.status(self.t("ux.downloading"))
-            policy = str(self.query_one("#library-collision", Select).value)
+            policy = str(cast(Select[str], self.query_one("#library-collision", Select)).value)
             overwrite: bool | None = None
             for index, key in enumerate(selected, 1):
                 row = self.rows[int(key)]

@@ -28,12 +28,21 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.geometry import Offset
 from textual.message import Message
-from textual.widgets import Button, OptionList, Select, Static, TabbedContent
+from textual.widgets import (
+    Button,
+    Collapsible,
+    DataTable,
+    OptionList,
+    Select,
+    Static,
+    TabbedContent,
+)
 
 from mailflow_tui.confirm import ConfirmModal
 from mailflow_tui.labels import error_message
-from mailflow_tui.pickers import PathPicker
-from mailflow_tui.widgets import PromptInput, SafeSelect, TextArea
+from mailflow_tui.mail_workflows import WorkflowScreen
+from mailflow_tui.pickers import AssistedInput, PathPicker
+from mailflow_tui.widgets import ContentDialog, Input, PromptInput, SafeSelect, TextArea
 
 
 class _ConsoleHeading(Heading):
@@ -125,7 +134,7 @@ class ConsoleCard(Vertical, can_focus=True):
         )
 
     @classmethod
-    def _body(cls, message: ConsoleMessage) -> RenderableType:
+    def format_body(cls, message: ConsoleMessage) -> RenderableType:
         if message.markdown:
             return cls._markdown(message.text)
         if not message.spans:
@@ -211,7 +220,7 @@ class ConsoleCard(Vertical, can_focus=True):
             )
         self.query_one(Static).update(header)
         body = self.query_one(".console-body", Static)
-        body.update(self._body(message))
+        body.update(self.format_body(message))
         details: list[str] = []
         if message.role == "user" and message.reply_to:
             details.append(self.service.t("console.quoted"))
@@ -806,7 +815,7 @@ class ConsolePane(Vertical):
     def _menu(self) -> None:
         choices = [
             (self.service.t("console." + name), name)
-            for name in ("help", "refresh", "upload", "notification_settings", "clear")
+            for name in ("help", "search", "refresh", "upload", "notification_settings", "clear")
         ]
         if not getattr(self.service, "remote", False):
             choices.insert(2, (self.service.t("console.model_settings"), "model_settings"))
@@ -901,6 +910,14 @@ class ConsolePane(Vertical):
                 self.query_one("#console-status", Static).update(
                     Text(error_message(self.service, exc), style="$ctp-red")
                 )
+        elif choice == "search":
+            selected = await cast(Any, self).app.push_screen_wait(
+                ConsoleSearchScreen(self.service, self._channel, self._identity)
+            )
+            if selected is not None:
+                self.view.quote = selected
+                self._sync_controls()
+                self.query_one(PromptInput).focus()
         elif choice == "refresh":
             self.request_refresh()
         elif choice == "notification_settings":
@@ -1033,3 +1050,101 @@ class ConsolePane(Vertical):
             self.query_one("#console-status", Static).update(
                 Text(error_message(self.service, exc), style="$ctp-red")
             )
+
+
+class ConsoleSearchScreen(WorkflowScreen):
+    """Search the retained service feed without disturbing the current conversation."""
+
+    def __init__(self, service: Any, channel: str, identity: Any) -> None:
+        super().__init__(service)
+        self.channel, self.identity = channel, identity
+        self.messages: dict[str, ConsoleMessage] = {}
+
+    def compose(self) -> ComposeResult:
+        with ContentDialog():
+            yield Static(self.t("console.search"), classes="dialog-header")
+            yield Input(placeholder=self.t("experience.history_search"), id="console-search-text")
+            with Collapsible(title=self.t("interface.filter_options"), collapsed=True):
+                yield Static(self.t("experience.after_date"))
+                yield AssistedInput(self.service, id="console-search-since", mode="date")
+                yield Static(self.t("experience.before_date"))
+                yield AssistedInput(self.service, id="console-search-until", mode="date")
+                yield SafeSelect(
+                    [
+                        (self.t("console.search_" + key), key)
+                        for key in ("all", "conversation", "notifications")
+                    ],
+                    value="all",
+                    allow_blank=False,
+                    id="console-search-kind",
+                )
+            yield DataTable(id="console-search-results", cursor_type="row")
+            yield Static("", id="console-search-detail", markup=False)
+            yield Static(self.t("console.search_retention"), id="workflow-status", markup=False)
+            with Horizontal(classes="dialog-footer"):
+                yield Button(
+                    self.t("experience.search"), id="console-search-run", variant="primary"
+                )
+                yield Button(self.t("console.quote"), id="console-search-quote", disabled=True)
+                yield Button(self.t("tui.btn_back"), id="console-search-close")
+
+    async def load_data(self) -> None:
+        with permission_scope(self.identity):
+            result = await self.service.console_messages(
+                self.channel,
+                limit=1000,
+                search=self.query_one("#console-search-text", Input).value,
+                since=self.query_one("#console-search-since", Input).value,
+                until=self.query_one("#console-search-until", Input).value,
+                kind=str(cast(Select[str], self.query_one("#console-search-kind", Select)).value),
+            )
+        messages = [ConsoleMessage.model_validate(row) for row in result["messages"]]
+        self.messages = {row.id: row for row in messages}
+        table = cast(DataTable[Any], self.query_one(DataTable))
+        table.clear(columns=True)
+        table.add_column(self.t("tui.column_date"), width=16)
+        table.add_column(self.t("console.search"))
+        zone = ZoneInfo(self.service.config.general.timezone)
+        for row in reversed(messages):
+            table.add_row(
+                row.at.astimezone(zone).strftime("%m-%d %H:%M"),
+                " ".join(row.text.split())[:100],
+                key=row.id,
+            )
+        self.query_one("#console-search-detail", Static).update("")
+        self.query_one("#console-search-quote", Button).disabled = not messages
+        self.status(
+            self.t("console.search_count", count=result["total"])
+            + "\n"
+            + self.t("console.search_retention")
+        )
+
+    def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
+        row = self.messages.get(str(event.row_key.value))
+        if row is not None:
+            self.query_one("#console-search-detail", Static).update(ConsoleCard.format_body(row))
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
+        if event.button.id == "console-search-close":
+            self.action_close()
+        elif event.button.id == "console-search-quote":
+            table = cast(DataTable[Any], self.query_one(DataTable))
+            if table.row_count:
+                self.dismiss(
+                    self.messages.get(
+                        str(table.coordinate_to_cell_key(table.cursor_coordinate).row_key.value)
+                    )
+                )
+        elif event.button.id == "console-search-run":
+            self.run_worker(
+                self._load_initial_data(),
+                group="workflow-load",
+                exclusive=True,
+                exit_on_error=False,
+            )
+
+    def on_input_submitted(self, _event: Input.Submitted) -> None:
+        self.run_worker(
+            self._load_initial_data(), group="workflow-load", exclusive=True, exit_on_error=False
+        )
