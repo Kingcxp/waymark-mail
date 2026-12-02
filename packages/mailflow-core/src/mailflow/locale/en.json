@@ -2130,7 +2130,8 @@
       "notification_test_confirm": "Send one test message to the configured recipients of {name}? This does not change subscriptions or reminder receipts.",
       "notification_test_body": "Waymark Mail test message. This channel can deliver messages.",
       "notification_test_sent": "Test message sent.",
-      "source_account_missing": "The account is no longer available. Refresh and choose another account."
+      "source_account_missing": "The account is no longer available. Refresh and choose another account.",
+      "compose_choose_account": "Choose a sending account."
     },
     "notifications": {
       "usage": "notifications <status|instant|important|tasks|quiet on/off [22:00 08:00]|check>"

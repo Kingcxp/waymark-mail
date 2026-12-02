@@ -870,3 +870,53 @@ async def test_local_install_cancel_keeps_folder_and_allows_retry(
         screen.query_one("#install-run", Button).press()
         await until(pilot, lambda: app.screen is not screen)
         assert attempts == [tmp_path, tmp_path]
+
+
+async def test_task_loading_can_cancel_and_retry_without_losing_type_controls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mailflow_tui.action_types import ActionTypeField
+    from mailflow_tui.todo_create import TodoEditModal
+
+    service = commands_service()
+    item = await service.add_action("Original task")
+    list_actions = service.list_actions_all
+    mode = "slow"
+    started, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def load(**kwargs: Any) -> Any:
+        if mode == "slow":
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.set()
+        if mode == "offline":
+            raise ConnectionError("private server details")
+        return await list_actions(**kwargs)
+
+    monkeypatch.setattr(service, "list_actions_all", load)
+    app = App[None]()
+    async with app.run_test(size=(80, 24)) as pilot:
+        screen = TodoEditModal(service, item)
+        app.push_screen(screen)
+        await until(pilot, started.is_set)
+        assert not screen.query_one("#todo-cancel", Button).disabled
+        screen.query_one("#todo-cancel", Button).press()
+        await until(pilot, lambda: app.screen is not screen and cancelled.is_set())
+        mode = "offline"
+        screen = TodoEditModal(service, item)
+        app.push_screen(screen)
+        await until(pilot, lambda: not screen.query_one("#todo-save", Button).disabled)
+        assert screen.query_one("#todo-create-form").disabled
+        assert "private server details" not in rendered(screen, "#todo-create-error")
+        mode = "ok"
+        await pilot.press("ctrl+s")
+        await until(pilot, lambda: not screen.query_one("#todo-create-form").disabled)
+        field = screen.query_one(ActionTypeField)
+        await until(pilot, lambda: not field.query_one(Select).disabled)
+        assert screen.query_one("#todo-summary", Input).value == "Original task"
+        screen.query_one("#todo-summary", Input).value = "Updated task"
+        await pilot.press("ctrl+s")
+        await until(pilot, lambda: app.screen is not screen)
+    assert (await list_actions())[0].summary == "Updated task"

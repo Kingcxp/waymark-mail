@@ -2130,7 +2130,8 @@
       "notification_test_confirm": "向 {name} 已配置的接收目标发送测试消息？此操作不会更改订阅或提醒记录。",
       "notification_test_body": "Waymark Mail 测试消息：此渠道可以正常投递消息。",
       "notification_test_sent": "测试消息已发送。",
-      "source_account_missing": "此账户已不存在，请刷新后选择其他账户。"
+      "source_account_missing": "此账户已不存在，请刷新后选择其他账户。",
+      "compose_choose_account": "请先选择发件账户。"
     },
     "notifications": {
       "usage": "notifications <status|instant|important|tasks|quiet on/off [22:00 08:00]|check>"

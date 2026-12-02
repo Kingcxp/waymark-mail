@@ -1567,7 +1567,10 @@ async def test_compose_dialog_preserves_input_and_requires_a_fresh_review(
         async def send_message(self, draft: ReplyDraft) -> None:
             await self.send_reply(draft.mail_id, draft)
 
-    service.config.accounts = [MailAccountConfig(account_id="acct-1", provider="fake")]
+    service.config.accounts = [
+        MailAccountConfig(account_id="acct-1", provider="fake"),
+        MailAccountConfig(account_id="acct-2", provider="fake"),
+    ]
     service.sources["acct-1"] = Source()
     app: App[None] = App()
     async with app.run_test(size=(100, 38)) as pilot:
@@ -1575,6 +1578,8 @@ async def test_compose_dialog_preserves_input_and_requires_a_fresh_review(
         app.push_screen(screen)
         await pilot.pause()
         assert screen.query_one("#compose-prepare", Button).disabled
+        assert screen.query_one("#compose-save", Button).disabled
+        assert screen.query_one("#compose-upload", Button).disabled
         from mailflow_tui.pickers import PopupMenu
 
         screen.query_one("#compose-body", TextArea).load_text("Unfinished body")
@@ -1593,10 +1598,13 @@ async def test_compose_dialog_preserves_input_and_requires_a_fresh_review(
         await until(pilot, lambda: bool(screen.query(PopupMenu)))
         await pilot.press("home", "down", "enter")
         await until(pilot, lambda: app.screen is not screen)
+        service.config.accounts = service.config.accounts[:1]
         screen = ComposeScreen(service)
         app.push_screen(screen)
         await pilot.pause()
-        screen.query_one("#compose-account", Select).value = "acct-1"
+        await until(pilot, lambda: screen.query_one("#compose-account", Select).value == "acct-1")
+        assert not screen.query_one("#compose-save", Button).disabled
+        assert screen.query_one("#compose-upload", Button).disabled
         screen.query_one("#compose-to", Input).value = "friend@example.com"
         screen.query_one("#compose-subject", Input).value = "My subject"
         screen.query_one("#compose-body", TextArea).load_text("My draft")
@@ -1612,6 +1620,7 @@ async def test_compose_dialog_preserves_input_and_requires_a_fresh_review(
         await pilot.pause()
         assert screen.query_one("#compose-confirm", Button).disabled
         screen.query_one("#compose-path", Input).value = "missing-file-for-test"
+        await until(pilot, lambda: not screen.query_one("#compose-upload", Button).disabled)
         screen.query_one("#compose-upload", Button).press()
         await until(
             pilot,

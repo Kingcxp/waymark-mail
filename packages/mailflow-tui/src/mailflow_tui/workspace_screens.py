@@ -1203,6 +1203,11 @@ class ComposeScreen(WorkflowScreen):
                 ]:
                     self.query_one("#compose-" + name, Input).value = value
                 self.query_one("#compose-body", TextArea).load_text(self.draft.body)
+            else:
+                accounts = [a for a in self.service.snapshot().accounts if a.enabled]
+                selector = self.query_one("#compose-account", Select)
+                if len(accounts) == 1 and selector.value is Select.NULL:
+                    selector.value = accounts[0].account_id
             self.sync_controls()
         except Exception as exc:
             self.status(error_text(exc, self.t))
@@ -1248,11 +1253,14 @@ class ComposeScreen(WorkflowScreen):
             and self.draft.state in {ReplyState.SENT, ReplyState.SENDING, ReplyState.CANCELLED}
         )
         selected = cast(Select[str], self.query_one("#compose-account", Select)).value
+        has_account = selected is not Select.NULL or self.draft is not None
         for button in self.query(Button):
             button.disabled = self.busy or (locked and button.id != "compose-close")
-        self.query_one("#compose-prepare", Button).disabled = (
-            self.busy or locked or selected is Select.NULL
-        )
+        self.query_one("#compose-prepare", Button).disabled = self.busy or locked or not has_account
+        for ident in ("compose-save", "compose-choose-files", "compose-upload"):
+            self.query_one("#" + ident, Button).disabled = self.busy or locked or not has_account
+        if not self.query_one("#compose-path", Input).value.strip():
+            self.query_one("#compose-upload", Button).disabled = True
         self.query_one("#compose-confirm", Button).disabled = self.busy or not (
             self.draft
             and self.unchanged()
@@ -1288,7 +1296,7 @@ class ComposeScreen(WorkflowScreen):
         if self.draft is None:
             account = cast(Select[str], self.query_one("#compose-account", Select)).value
             if account is Select.NULL:
-                raise ValueError(self.t("ux.choose_account"))
+                raise ValueError(self.t("experience.compose_choose_account"))
             self.draft = ReplyDraft.model_validate(
                 await self.service.workspace_call(
                     "compose", {"kind": "new", "account_id": str(account), **self.values()}

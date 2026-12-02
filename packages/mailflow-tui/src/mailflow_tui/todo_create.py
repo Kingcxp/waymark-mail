@@ -586,6 +586,7 @@ class TodoEditModal(TodoCreateModal):
     def __init__(self, service: MailFlowService, item: ActionItem) -> None:
         super().__init__(service)
         self._item = item
+        self._load_failed = False
 
     def compose(self) -> ComposeResult:
         yield from super().compose()
@@ -595,20 +596,24 @@ class TodoEditModal(TodoCreateModal):
         self._loading = True
         self.query_one("#todo-save", Button).disabled = True
         self.query_one("#todo-create-title", Static).update(self._t("tui.todo_edit_title"))
-        self.query_one("#todo-create-error", Static).update(self._t("tui.loading"))
         self.run_worker(self._load_current_item(), group="todo-load", exit_on_error=False)
+
+    async def _save(self) -> None:
+        if self._loading:
+            return
+        if self._load_failed:
+            await self._load_current_item()
+        else:
+            await super()._save()
 
     async def _load_current_item(self) -> None:
         item = self._item
         assert item is not None  # set by TodoEditModal.__init__
-        controls = [
-            (node, node.disabled)
-            for node in self.query(
-                "Input, Select, Checkbox, SelectionList, ActionTypeField, Button"
-            )
-        ]
-        for node, _disabled in controls:
-            node.disabled = True
+        self._loading = True
+        self._load_failed = True
+        self.query_one("#todo-create-form").disabled = True
+        self.query_one("#todo-save", Button).disabled = True
+        self.query_one("#todo-create-error", Static).update(self._t("tui.loading"))
         try:
             current = next(
                 (
@@ -642,13 +647,17 @@ class TodoEditModal(TodoCreateModal):
                     plan.template.reminder_enabled if plan is not None else current.reminder_enabled
                 )
             self._fill_item(current)
+            self._load_failed = False
         except Exception as exc:
             self.query_one("#todo-create-error", Static).update(error_detail(self._service, exc))
             return
-        self._loading = False
-        for node, disabled in controls:
-            node.disabled = disabled
-        self.query_one("#todo-save", Button).disabled = False
+        finally:
+            self._loading = False
+            if self.is_mounted:
+                self.query_one("#todo-create-form").disabled = self._load_failed
+                save = self.query_one("#todo-save", Button)
+                save.disabled = False
+                save.label = self._t("interface.retry" if self._load_failed else "tui.btn_save")
         self.query_one("#todo-create-error", Static).update("")
         self.query_one("#todo-summary", Input).focus()  # pyright: ignore[reportUnknownMemberType]
 
