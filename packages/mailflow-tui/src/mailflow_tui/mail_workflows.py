@@ -49,15 +49,16 @@ class WorkflowScreen(ModalScreen[Any]):
     BINDINGS: ClassVar[list[Any]] = []
     DEFAULT_CSS = """
     WorkflowScreen { align: center middle; }
-    WorkflowScreen > Vertical { width: 88; max-width: 95%; height: 85%; background: $surface; border: round $accent; padding: 1 2; }
-    WorkflowScreen > Vertical ScrollableContainer { height: 1fr; }
-    WorkflowScreen DataTable { height: 1fr; }
-    WorkflowScreen TextArea { height: 1fr; }
+    WorkflowScreen > ContentDialog { max-height: 90%; }
+    WorkflowScreen ContentDialog ScrollableContainer { height: auto; max-height: 16; }
+    WorkflowScreen DataTable { height: 10; min-height: 4; }
+    WorkflowScreen TextArea { height: 8; min-height: 3; }
     WorkflowScreen Horizontal { height: auto; }
+    WorkflowScreen AssistedInput { height: 3; min-height: 3; max-height: 3; }
     WorkflowScreen Input, WorkflowScreen Select { height: 3; }
     WorkflowScreen Static { height: auto; }
     WorkflowScreen #workflow-status { height: auto; max-height: 4; overflow-y: auto; }
-    WorkflowScreen .workflow-form { height: auto; max-height: 45%; }
+    WorkflowScreen .workflow-form { height: auto; }
     WorkflowScreen Button { margin: 0 1 0 0; min-width: 0; width: 1fr; }
     """
 
@@ -194,7 +195,15 @@ class MailMenu(PopupMenu):
 
     def _choices(self) -> list[tuple[str, str]]:
         targets = {"read", "unread", "star", "unstar", "archive", "unarchive", "priority"}
-        single = {"thread", "reply_all", "forward", "full_mail", "attachments", "task_from_mail"}
+        single = {
+            "thread",
+            "reply_all",
+            "forward",
+            "full_mail",
+            "attachments",
+            "task_from_mail",
+            "ask_correct",
+        }
         experience = {
             "saved_filters",
             "compose",
@@ -230,14 +239,30 @@ class MailMenu(PopupMenu):
             "trash",
             "drafts",
             "cleanup_preview",
+            "ask_correct",
+            "reparse_failed",
+            "reparse_all",
+            "profile",
+            "assistant_history",
         ):
             if self.count == 0 and key in targets | single:
                 continue
             if self.count is not None and self.count > 1 and key in single:
                 continue
+            if getattr(self.service, "remote", False) and key in {
+                "ask_correct",
+                "reparse_failed",
+                "reparse_all",
+                "profile",
+            }:
+                continue
             label = (
                 "tui.urgency_label"
                 if key == "priority"
+                else "tui.btn_" + key
+                if key in {"ask_correct", "reparse_failed", "reparse_all", "profile"}
+                else "experience.history"
+                if key == "assistant_history"
                 else ("experience." if key in experience else "ux.") + key
             )
             options.append((self.t(label), key))
@@ -257,8 +282,8 @@ class SyncScreen(WorkflowScreen):
 
     def compose(self) -> ComposeResult:
         accounts = self.service.snapshot().accounts
-        with Vertical():
-            yield Static(self.t("ux.sync_mail"))
+        with ContentDialog():
+            yield Static(self.t("ux.sync_mail"), classes="dialog-header")
             with ScrollableContainer():
                 yield Static(self.t("sync.help"))
                 yield SafeSelect(
@@ -278,7 +303,7 @@ class SyncScreen(WorkflowScreen):
                 )
                 yield Input(value="30", type="integer", id="sync-days", disabled=True)
                 yield Static("", id="workflow-status", markup=False)
-            with Horizontal():
+            with Horizontal(classes="dialog-footer"):
                 yield Button(
                     self.t("sync.start"),
                     id="sync-start",
@@ -502,14 +527,14 @@ class MailReader(WorkflowScreen):
         self.body_offset = 0
 
     def compose(self) -> ComposeResult:
-        with Vertical():
+        with ContentDialog():
             yield Static(
                 f"{self.record.mail.subject}\n{self.record.mail.sender.display} · {self.record.mail.account_id}",
                 markup=False,
             )
             yield TextArea(self.body[:20000], read_only=True, id="reader-body")
             yield Static("", id="workflow-status", markup=False)
-            with Horizontal():
+            with Horizontal(classes="dialog-footer"):
                 yield Button(self.t("ux.previous"), id="reader-prev")
                 yield Button(self.t("ux.next"), id="reader-next")
                 yield Button(self.t("tui.btn_back"), id="reader-close")
@@ -557,8 +582,8 @@ class AttachmentsScreen(WorkflowScreen):
             self._opener = shutil.which("xdg-open")
 
     def compose(self) -> ComposeResult:
-        with Vertical():
-            yield Static(self.t("ux.attachments"))
+        with ContentDialog():
+            yield Static(self.t("ux.attachments"), classes="dialog-header")
             if self.record.mail.attachments:
                 yield SafeSelect(
                     [
@@ -678,12 +703,12 @@ class TrashScreen(WorkflowScreen):
             super().action_close()
 
     def compose(self) -> ComposeResult:
-        with Vertical():
-            yield Static(self.t("ux.local_trash"))
+        with ContentDialog():
+            yield Static(self.t("ux.local_trash"), classes="dialog-header")
             yield Input(placeholder=self.t("tui.mail_search_placeholder"), id="trash-search")
             yield SelectionTable(t=self.t, id="trash-table")
             yield Static("", id="workflow-status", markup=False)
-            with Horizontal():
+            with Horizontal(classes="dialog-footer"):
                 yield Button(
                     self.t("ux.restore"), id="trash-restore", variant="success", disabled=True
                 )
@@ -829,8 +854,8 @@ class DraftsScreen(WorkflowScreen):
         self.rows: dict[str, ReplyDraft] = {}
 
     def compose(self) -> ComposeResult:
-        with Vertical():
-            yield Static(self.t("ux.drafts"))
+        with ContentDialog():
+            yield Static(self.t("ux.drafts"), classes="dialog-header")
             yield Input(placeholder=self.t("tui.mail_search_placeholder"), id="draft-search")
             yield SafeSelect(
                 [
@@ -844,7 +869,7 @@ class DraftsScreen(WorkflowScreen):
             yield DataTable(id="draft-table")
             yield TextArea(read_only=True, id="draft-body")
             yield Static("", id="workflow-status", markup=False)
-            with Horizontal():
+            with Horizontal(classes="dialog-footer"):
                 yield Button(
                     self.t("ux.continue_reply"),
                     id="draft-continue",
@@ -990,8 +1015,8 @@ class QueryTasksScreen(WorkflowScreen):
         self.items = {item.item_id: item for item in items}
 
     def compose(self) -> ComposeResult:
-        with Vertical():
-            yield Static(self.t("ux.query_tasks"))
+        with ContentDialog():
+            yield Static(self.t("ux.query_tasks"), classes="dialog-header")
             yield DataTable(id="query-tasks-table")
             yield Button(
                 self.t("tui.btn_edit"),
@@ -1031,11 +1056,11 @@ class DeliveriesScreen(WorkflowScreen):
         self._retrying = False
 
     def compose(self) -> ComposeResult:
-        with Vertical():
-            yield Static(self.t("ux.failed_deliveries"))
+        with ContentDialog():
+            yield Static(self.t("ux.failed_deliveries"), classes="dialog-header")
             yield SelectionTable(t=self.t, id="delivery-table")
             yield Static("", id="workflow-status", markup=False)
-            with Horizontal():
+            with Horizontal(classes="dialog-footer"):
                 yield Button(
                     self.t("ux.retry_delivery"),
                     id="delivery-retry",

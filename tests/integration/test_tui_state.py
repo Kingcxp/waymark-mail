@@ -695,7 +695,8 @@ async def test_search_scope_matches_smart_tools_and_deleted_actions_stay_hidden(
         await settle(pilot)
         stored = await service.storage.get_mail("target")
         assert stored.manual_urgency is Urgency.AD and stored.auto_urgency is Urgency.IMPORTANT
-        await pilot.click("#mail-table", offset=(2, 1))
+        await pilot.click("#mail-table", offset=(2, 2))
+        assert table.checked_keys == {"target"}
         app.query_one("#urgency-select", Select).value = "auto"
         await settle(pilot)
         assert (await service.storage.get_mail("target")).manual_urgency is None
@@ -1360,3 +1361,47 @@ async def test_console_chat_keeps_work_and_input_across_tabs_and_language(host: 
     finally:
         finish.set()
         await service.console.close()
+
+
+async def test_narrow_views_keep_actions_and_scrolling_dialogs_usable(host: Any) -> None:
+    from mailflow_tui.pickers import PopupMenu
+    from mailflow_tui.workspace_screens import AttachmentLibraryScreen
+    from textual.widgets import Collapsible
+
+    service, view, app, _emit, _failures = host
+    await service.storage.save_mail(make_record("selected", subject="Keep this mail"))
+    async with app.run_test(size=(120, 36)) as pilot:
+        await settle(pilot)
+        search = app.query_one("#mail-search", PromptInput)
+        search.value = "Keep"
+        await settle(pilot)
+        for width, height in ((120, 36), (80, 24), (60, 24)):
+            await pilot.resize_terminal(width, height)
+            await settle(pilot)
+            table = app.query_one("#mail-table", SelectionTable)
+            assert keys(table) == ["selected"] and search.value == "Keep"
+            assert table.size.height >= 6
+            assert app.query_one("#mail-detail").display == (width >= 110)
+            await pilot.click("#btn-more")
+            await pilot.pause()
+            assert app.query(PopupMenu)
+            await pilot.press("escape")
+            library = AttachmentLibraryScreen(view)
+            app.push_screen(library)
+            await settle(pilot)
+            back = library.query_one("#library-back", Button)
+            assert 0 <= back.region.y < height and back.region.right <= width
+            path = library.query_one("#library-path", EditingInput)
+            section = next(node for node in path.ancestors if isinstance(node, Collapsible))
+            section.collapsed = False
+            await pilot.pause()
+            path.focus()
+            await pilot.pause()
+            assert path.region.height == 3
+            assert back.region.bottom <= height
+            back.press()
+            await settle(pilot)
+        app.query_one("#mail-table", SelectionTable).focus()
+        await pilot.press("enter")
+        await settle(pilot)
+        assert isinstance(app.screen, MailReader)

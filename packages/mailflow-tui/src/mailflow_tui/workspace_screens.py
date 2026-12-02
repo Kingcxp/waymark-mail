@@ -19,8 +19,18 @@ from textual.containers import Horizontal, ScrollableContainer, Vertical
 from textual.widgets import Button, Checkbox, Collapsible, Select, Static
 
 from mailflow_tui.mail_workflows import WorkflowScreen, save_attachment
-from mailflow_tui.pickers import AssistedInput
+from mailflow_tui.pickers import AssistedInput, PopupMenu
 from mailflow_tui.widgets import ContentDialog, Input, SafeSelect, SelectionTable, TextArea
+
+
+def available_download_path(target: Path) -> Path:
+    """Choose a readable name without replacing an existing download."""
+    stem, suffix = target.stem, target.suffix
+    candidate, index = target, 1
+    while candidate.exists():
+        candidate = target.with_name(f"{stem} ({index}){suffix}")
+        index += 1
+    return candidate
 
 
 class SourceSyncScreen(WorkflowScreen):
@@ -34,8 +44,8 @@ class SourceSyncScreen(WorkflowScreen):
         self.capabilities: dict[str, dict[str, Any]] = {}
 
     def compose(self) -> ComposeResult:
-        with Vertical():
-            yield Static(self.t("experience.source_sync"))
+        with ContentDialog():
+            yield Static(self.t("experience.source_sync"), classes="dialog-header")
             with ScrollableContainer():
                 yield Static(self.t("experience.source_confirmation"), markup=False)
                 yield SafeSelect(
@@ -237,8 +247,8 @@ class AttachmentLibraryScreen(WorkflowScreen):
         self.busy = False
 
     def compose(self) -> ComposeResult:
-        with Vertical():
-            yield Static(self.t("experience.attachment_library"))
+        with ContentDialog():
+            yield Static(self.t("experience.attachment_library"), classes="dialog-header")
             yield Static(self.t("experience.filename"))
             yield Input(id="library-name")
             with Collapsible(title=self.t("interface.filter_options"), collapsed=True):
@@ -272,16 +282,26 @@ class AttachmentLibraryScreen(WorkflowScreen):
                 for key in ("after", "before"):
                     yield Static(self.t("experience." + key + "_date"))
                     yield AssistedInput(self.service, id="library-" + key, mode="date")
-            yield Static(self.t("ux.download_path"))
-            yield AssistedInput(
-                self.service,
-                str(Path.home() / "Downloads"),
-                id="library-path",
-                mode="directory",
-            )
+            with Collapsible(title=self.t("ux.download_path"), collapsed=True):
+                yield AssistedInput(
+                    self.service,
+                    str(Path.home() / "Downloads"),
+                    id="library-path",
+                    mode="directory",
+                )
+                yield Static(self.t("interface.same_filename"))
+                yield SafeSelect(
+                    [
+                        (self.t("interface.collision_" + key), key)
+                        for key in ("rename", "skip", "overwrite")
+                    ],
+                    value="rename",
+                    allow_blank=False,
+                    id="library-collision",
+                )
             yield SelectionTable(t=self.t, id="library-table")
             yield Static("", id="workflow-status", markup=False)
-            with Horizontal():
+            with Horizontal(classes="dialog-footer"):
                 yield Button(self.t("experience.search"), id="library-search", variant="primary")
                 yield Button(
                     self.t("experience.download_selected"),
@@ -383,18 +403,33 @@ class AttachmentLibraryScreen(WorkflowScreen):
             success, skipped = 0, 0
             errors: list[str] = []
             self.status(self.t("ux.downloading"))
+            policy = str(self.query_one("#library-collision", Select).value)
             overwrite: bool | None = None
-            for key in selected:
+            for index, key in enumerate(selected, 1):
                 row = self.rows[int(key)]
                 target = directory / row["filename"].replace("\\", "/").split("/")[-1]
                 if await asyncio.to_thread(target.exists):
-                    if overwrite is None:
-                        overwrite = bool(
-                            await self.ask(self.confirmation(self.t("interface.collision")))
-                        )
-                    if not overwrite:
+                    if policy == "rename":
+                        target = await asyncio.to_thread(available_download_path, target)
+                    elif policy == "skip":
                         skipped += 1
                         continue
+                    else:
+                        if overwrite is None:
+                            overwrite = bool(
+                                await self.ask(self.confirmation(self.t("interface.collision")))
+                            )
+                        if not overwrite:
+                            skipped += 1
+                            continue
+                self.status(
+                    self.t(
+                        "interface.download_progress",
+                        current=index,
+                        total=len(selected),
+                        filename=row["filename"],
+                    )
+                )
                 try:
                     downloaded = await self.service.workspace_call("attachment_download", row)
                     await asyncio.to_thread(
@@ -443,8 +478,8 @@ class NotificationPreferencesScreen(WorkflowScreen):
             self.dismiss(None)
 
     def compose(self) -> ComposeResult:
-        with Vertical():
-            yield Static(self.t("experience.notification_preferences"))
+        with ContentDialog():
+            yield Static(self.t("experience.notification_preferences"), classes="dialog-header")
             with ScrollableContainer(classes="workflow-form"):
                 yield SafeSelect(
                     [
@@ -479,7 +514,7 @@ class NotificationPreferencesScreen(WorkflowScreen):
                 [], id="connection-setting", prompt=self.t("experience.connection_settings")
             )
             yield Static("", id="workflow-status", markup=False)
-            with Horizontal():
+            with Horizontal(classes="dialog-footer"):
                 yield Button(self.t("tui.btn_save"), id="notification-save", variant="success")
                 yield Button(
                     self.t("experience.connection_check"),
@@ -609,8 +644,8 @@ class AssistantHistoryScreen(WorkflowScreen):
         self.busy = False
 
     def compose(self) -> ComposeResult:
-        with Vertical():
-            yield Static(self.t("experience.history"))
+        with ContentDialog():
+            yield Static(self.t("experience.history"), classes="dialog-header")
             yield Input(placeholder=self.t("experience.history_search"), id="history-search")
             yield SafeSelect([], id="history-row", prompt=self.t("tui.entry_pick_first"))
             yield TextArea("", id="history-text", read_only=True)
@@ -795,13 +830,13 @@ class PlansScreen(WorkflowScreen):
         self.busy = False
 
     def compose(self) -> ComposeResult:
-        with Vertical():
-            yield Static(self.t("experience.plans"))
+        with ContentDialog():
+            yield Static(self.t("experience.plans"), classes="dialog-header")
             yield SafeSelect([], id="plan-row", prompt=self.t("tui.entry_pick_first"))
             yield Static(self.t("interface.occurrence"))
             yield SafeSelect([], id="plan-occurrence", prompt=self.t("tui.entry_pick_first"))
             yield Static("", id="workflow-status", markup=False)
-            with Horizontal():
+            with Horizontal(classes="dialog-footer"):
                 variants: dict[str, ButtonVariant] = {
                     "pause": "warning",
                     "resume": "success",
@@ -991,12 +1026,12 @@ class ThreadScreen(WorkflowScreen):
         self.rows: list[dict[str, Any]] = []
 
     def compose(self) -> ComposeResult:
-        with Vertical():
-            yield Static(self.t("experience.thread"))
+        with ContentDialog():
+            yield Static(self.t("experience.thread"), classes="dialog-header")
             yield SafeSelect([], id="thread-message", prompt=self.t("tui.entry_pick_first"))
             yield TextArea(read_only=True, id="thread-body")
             yield Static("", id="workflow-status", markup=False)
-            with Horizontal():
+            with Horizontal(classes="dialog-footer"):
                 yield Button(
                     self.t("ux.full_mail"), id="thread-open", variant="primary", disabled=True
                 )
@@ -1062,8 +1097,8 @@ class ComposeScreen(WorkflowScreen):
     def compose(self) -> ComposeResult:
         from mailflow_tui.mail_workflows import DraftPreview
 
-        with Vertical():
-            yield Static(self.t("experience.compose"))
+        with ContentDialog():
+            yield Static(self.t("experience.compose"), classes="dialog-header")
             with ScrollableContainer(id="compose-editor"):
                 yield Static(self.t("ux.account"))
                 yield SafeSelect(
@@ -1097,7 +1132,7 @@ class ComposeScreen(WorkflowScreen):
                     yield Button(self.t("experience.choose_files"), id="compose-choose-files")
             yield DraftPreview(self.service, id="compose-preview")
             yield Static("", id="workflow-status", markup=False)
-            with Horizontal():
+            with Horizontal(classes="dialog-footer"):
                 yield Button(self.t("tui.btn_save"), id="compose-save", variant="success")
                 yield Button(
                     self.t("tui.reply_prepare"),
@@ -1112,7 +1147,7 @@ class ComposeScreen(WorkflowScreen):
                     disabled=True,
                 )
                 yield Button(self.t("experience.sent_check"), id="compose-check", disabled=True)
-                yield Button(self.t("interface.saved_draft"), id="compose-close")
+                yield Button(self.t("tui.btn_back"), id="compose-close")
 
     async def load_data(self) -> None:
         try:
@@ -1263,6 +1298,23 @@ class ComposeScreen(WorkflowScreen):
             ):
                 self.dismiss(None)
                 return
+            if action == "compose-close":
+                if self.unchanged():
+                    self.dismiss(None)
+                    return
+                choice = await PopupMenu(
+                    [
+                        (self.t("interface.saved_draft"), "save"),
+                        (self.t("interface.discard_edits"), "discard"),
+                        (self.t("interface.keep_editing"), "continue"),
+                    ],
+                    anchor=self.query_one("#compose-close", Button),
+                ).choose(self)
+                if choice == "discard":
+                    self.dismiss(None)
+                    return
+                if choice != "save":
+                    return
             if action == "compose-confirm":
                 if self.draft and self.unchanged():
                     self.draft = await self.service.confirm_reply(
@@ -1360,11 +1412,11 @@ class FileSelectionScreen(WorkflowScreen):
     def compose(self) -> ComposeResult:
         from mailflow_tui.widgets import SelectionTable
 
-        with Vertical():
-            yield Static(self.t("experience.choose_files"))
+        with ContentDialog():
+            yield Static(self.t("experience.choose_files"), classes="dialog-header")
             yield SelectionTable(t=self.t, id="files-table")
             yield Static("", id="workflow-status", markup=False)
-            with Horizontal():
+            with Horizontal(classes="dialog-footer"):
                 yield Button(
                     self.t("tui.btn_apply"), id="files-apply", variant="primary", disabled=True
                 )

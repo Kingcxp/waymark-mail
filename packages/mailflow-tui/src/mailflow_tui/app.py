@@ -36,6 +36,7 @@ from mailflow.themes import DEFAULT_THEME, TERMINAL_THEME
 from rich.console import Group as RichGroup
 from rich.markdown import Markdown as RichMarkdown
 from rich.text import Text as RichText
+from textual import events
 from textual.app import App, ComposeResult
 from textual.binding import Binding, BindingsMap
 from textual.containers import Horizontal, ScrollableContainer, Vertical
@@ -1086,6 +1087,40 @@ class MailPane(Vertical):
         self._smart_scope_name = ""
         self._smart_history: list[dict[str, str]] = []
 
+    def on_resize(self, event: events.Resize) -> None:
+        self.set_class(event.size.width < 110, "narrow")
+        self.call_after_refresh(self._resize_mail_columns)
+
+    def _resize_mail_columns(self) -> None:
+        table = self._mail_table()
+        if table is None or not table.columns:
+            return
+        fixed = sum(
+            column.get_render_width(table)
+            for column in table.ordered_columns
+            if column.key.value not in {"subject", "sender"}
+        )
+        available = max(24, table.scrollable_content_region.width - fixed - 4)
+        sender = min(32, max(12, available // 3))
+        subject = max(12, available - sender)
+        if (subject, sender) == (
+            getattr(self, "_subject_width", 36),
+            getattr(self, "_sender_width", 32),
+        ):
+            return
+        self._subject_width, self._sender_width = subject, sender
+        for column in table.ordered_columns:
+            if column.key.value == "subject":
+                column.width = subject
+            elif column.key.value == "sender":
+                column.width = sender
+        for record in self._records:
+            if record.record_id in table.rows:
+                cells = self._mail_cells(record)
+                table.update_cell(record.record_id, "subject", cells[2], update_width=True)
+                table.update_cell(record.record_id, "sender", cells[3], update_width=True)
+        table.refresh(layout=True)
+
     def compose(self) -> ComposeResult:
         # the urgency Select auto-selects "auto" while mounting and fires
         # Changed; swallow that programmatic event (and the relabel restore)
@@ -1116,25 +1151,29 @@ class MailPane(Vertical):
                 yield Static("", id="mail-attachments")
                 yield Static("", id="mail-subject")
                 yield Static("", id="mail-body")
-        with Horizontal(id="mail-controls"):
-            yield SafeSelect(self._urgency_options(), id="urgency-select", allow_blank=False)
-            yield SafeSelect(
-                self._urgency_filter_options(), id="mail-urgency-filter", allow_blank=False
-            )
-            yield SafeSelect(
-                [
-                    (self._service.t("tui.sort_time"), "time"),
-                    (self._service.t("tui.sort_urgency"), "urgency"),
-                ],
-                id="mail-sort",
-                allow_blank=False,
-            )
+        with Vertical(id="mail-controls"):
+            with Horizontal(id="mail-filter-controls"):
+                yield SafeSelect(self._urgency_options(), id="urgency-select", allow_blank=False)
+                yield SafeSelect(
+                    self._urgency_filter_options(), id="mail-urgency-filter", allow_blank=False
+                )
+                yield SafeSelect(
+                    [
+                        (self._service.t("tui.sort_time"), "time"),
+                        (self._service.t("tui.sort_urgency"), "urgency"),
+                    ],
+                    id="mail-sort",
+                    allow_blank=False,
+                )
             with Vertical(id="mail-actions-buttons"):
                 with Horizontal(id="mail-actions-row1"):
                     yield Button(
                         self._service.t("tui.btn_refresh"), id="btn-refresh", variant="primary"
                     )
                     yield Button(self._service.t("tui.btn_trash"), id="btn-trash", variant="error")
+                    yield Button(
+                        self._service.t("interface.more"), id="btn-more", variant="primary"
+                    )
                     yield Button(
                         self._service.t("tui.btn_ask_correct"),
                         id="btn-ask-correct",
@@ -1176,6 +1215,7 @@ class MailPane(Vertical):
         return (
             (
                 ("btn-refresh", "tui.btn_refresh", "primary"),
+                ("btn-more", "interface.more", "primary"),
                 ("btn-trash", "tui.btn_trash", "error"),
                 ("btn-ask-correct", "tui.btn_ask_correct", "warning"),
             ),
@@ -1406,9 +1446,7 @@ class MailPane(Vertical):
                 )
                 if reordered or view.row_key != TableView.capture(table).row_key:
                     self._selected_id = view.restore(table)
-                table.restore_selection(
-                    select_initial=view.row_key is None or not table.explicit_selection
-                )
+                table.restore_selection(select_initial=not table.explicit_selection)
         finally:
             self._rendering = False
         selected = next((r for r in records if r.record_id == self._selected_id), None)
@@ -1420,9 +1458,9 @@ class MailPane(Vertical):
     def _mail_cells(self, record: MailRecord) -> tuple[Any, ...]:
         urgency = record.effective_urgency
         title = RichText(record.display_title or self._service.t("tui.mail_no_subject"))
-        title.truncate(36, overflow="ellipsis")
+        title.truncate(getattr(self, "_subject_width", 36), overflow="ellipsis")
         sender = RichText(record.mail.sender.address)
-        sender.truncate(32, overflow="ellipsis")
+        sender.truncate(getattr(self, "_sender_width", 32), overflow="ellipsis")
         return (
             _localize(self._service, record.mail.received_at, "%m-%d %H:%M"),
             RichText(f"■ {urgency_label(self._service, urgency)}", style=urgency_style(urgency)),
@@ -1559,6 +1597,7 @@ class MailPane(Vertical):
             return
         count = len(table.checked_keys)
         analysing = self._reparse_active() and not reparse_idle
+        self.set_class(analysing, "analysing")
         has_selected = any(r.record_id in table.checked_keys for r in self._records)
         trash = self.query_one_optional("#btn-trash", Button)
         if trash is not None:
@@ -1690,6 +1729,10 @@ class MailPane(Vertical):
             await self._service.set_mail_state([record.record_id], is_read=True)
             record.is_read = True
         await self._show_selected(cached=True)
+        if self.has_class("narrow") and record is not None:
+            from mailflow_tui.mail_workflows import MailReader
+
+            cast(Any, self).app.push_screen(MailReader(self._service, record))
 
         self._sync_selection_controls()
 
@@ -2082,6 +2125,14 @@ class MailPane(Vertical):
         if not choice:
             return
         try:
+            if choice in {"ask_correct", "reparse_failed", "reparse_all", "profile"}:
+                self.query_one("#btn-" + choice.replace("_", "-"), Button).press()
+                return
+            if choice == "assistant_history":
+                from mailflow_tui.workspace_screens import AssistantHistoryScreen
+
+                await self._ask_screen(AssistantHistoryScreen(self._service))
+                return
             if choice == "priority":
                 await self._pick_priority(targets)
                 return
@@ -2815,6 +2866,9 @@ class ActionsPane(Vertical):
         self._smart_query_text = ""
         self._smart_history: list[dict[str, str]] = []
 
+    def on_resize(self, event: events.Resize) -> None:
+        self.set_class(event.size.width < 110, "narrow")
+
     def compose(self) -> ComposeResult:
         with Horizontal(id="actions-search-row"):
             yield PromptInput(
@@ -2860,6 +2914,7 @@ class ActionsPane(Vertical):
                 id="actions-type-filter",
                 variant="success",
             )
+            yield Button(self._service.t("interface.more"), id="actions-more", variant="primary")
         yield Static(self._service.t("tui.empty"), id="actions-hint")
 
     async def on_mount(self) -> None:
@@ -3312,6 +3367,7 @@ class ActionsPane(Vertical):
             [
                 (self._service.t(key), ident)
                 for key, ident in (
+                    ("ux.task_actions", "actions-status"),
                     ("experience.action_filters", "actions-filters"),
                     ("experience.plans", "actions-plans"),
                     ("assistant.handoff", "actions-assistant"),

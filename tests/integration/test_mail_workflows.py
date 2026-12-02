@@ -546,6 +546,20 @@ async def test_mail_read_download_and_trash_recovery(
             await until(pilot, lambda: len(downloads) == 3 and not library.busy)
             assert downloads == [0, 1, 1]
             assert (tmp_path / "batch" / "second.txt").read_bytes() == b"SECOND"
+            table.focus()
+            await pilot.press("f4")
+            library.query_one("#library-download", Button).press()
+            await until(pilot, lambda: len(downloads) == 5 and not library.busy)
+            assert (tmp_path / "batch" / "first (1).txt").read_bytes() == b"FIRST"
+            assert (tmp_path / "batch" / "second (1).txt").read_bytes() == b"SECOND"
+            assert (tmp_path / "batch" / "first.txt").read_bytes() == b"FIRST"
+            table.focus()
+            await pilot.press("f4")
+            library.query_one("#library-collision", Select).value = "skip"
+            library.query_one("#library-download", Button).press()
+            await pilot.pause()
+            await until(pilot, lambda: not library.busy)
+            assert len(downloads) == 5 and table.checked_keys == {"0", "1"}
         library.query_one("#library-back", Button).press()
         await pilot.pause()
         await service.workspace_call("attachment_download", {"record_id": "long", "index": 0})
@@ -1546,6 +1560,27 @@ async def test_compose_dialog_preserves_input_and_requires_a_fresh_review(
         app.push_screen(screen)
         await pilot.pause()
         assert screen.query_one("#compose-prepare", Button).disabled
+        from mailflow_tui.pickers import PopupMenu
+
+        screen.query_one("#compose-body", TextArea).load_text("Unfinished body")
+        screen.query_one("#compose-close", Button).press()
+        await until(pilot, lambda: bool(screen.query(PopupMenu)))
+        await pilot.press("escape")
+        await until(pilot, lambda: not screen.busy)
+        assert screen.query_one("#compose-body", TextArea).text == "Unfinished body"
+        screen.query_one("#compose-close", Button).press()
+        await until(pilot, lambda: bool(screen.query(PopupMenu)))
+        await pilot.press("home", "enter")
+        await until(pilot, lambda: not screen.busy)
+        assert app.screen is screen and screen.draft is None
+        assert screen.query_one("#compose-body", TextArea).text == "Unfinished body"
+        screen.query_one("#compose-close", Button).press()
+        await until(pilot, lambda: bool(screen.query(PopupMenu)))
+        await pilot.press("home", "down", "enter")
+        await until(pilot, lambda: app.screen is not screen)
+        screen = ComposeScreen(service)
+        app.push_screen(screen)
+        await pilot.pause()
         screen.query_one("#compose-account", Select).value = "acct-1"
         screen.query_one("#compose-to", Input).value = "friend@example.com"
         screen.query_one("#compose-subject", Input).value = "My subject"

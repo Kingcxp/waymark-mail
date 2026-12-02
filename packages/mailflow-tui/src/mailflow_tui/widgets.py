@@ -49,6 +49,7 @@ class ContentDialog(VerticalScroll):
         background: $surface; border: round $accent; padding: 1 2;
         overflow-x: hidden; scrollbar-size-vertical: 1;
     }
+    ContentDialog.short-dialog { padding: 0 1; }
     ContentDialog > .dialog-header {
         dock: top; height: auto; margin-bottom: 1;
         color: $accent; text-style: bold;
@@ -65,6 +66,7 @@ class ContentDialog(VerticalScroll):
     ContentDialog .dialog-status { height: auto; max-height: 4; overflow-y: auto; }
     ContentDialog Horizontal { height: auto; align-vertical: middle; }
     ContentDialog Input, ContentDialog Select { height: 3; }
+    ContentDialog AssistedInput { height: 3; min-height: 3; max-height: 3; }
     ContentDialog Button { width: 1fr; min-width: 0; margin-right: 1; }
     """
 
@@ -75,6 +77,9 @@ def _label_ready(select: Select[object]) -> bool:
         return bool(select.query("SelectCurrent #label"))
     except QueryError:
         return False
+
+    def on_resize(self, _event: events.Resize) -> None:
+        self.set_class(self.screen.size.height < 30, "short-dialog")
 
 
 class StateButton(Button):
@@ -544,7 +549,7 @@ class SelectionTable(DataTable[Any]):
 
     def set_checks(self, keys: set[str]) -> None:
         self._range_base = None
-        self.explicit_selection = bool(keys)
+        self.explicit_selection = True
         self._set_checks(keys)
 
     def restore_selection(self, *, select_initial: bool = False) -> None:

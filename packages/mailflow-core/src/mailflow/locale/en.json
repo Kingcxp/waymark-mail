@@ -1208,7 +1208,7 @@
       "smart_action_reject": "Reject",
       "smart_action_finish": "Done",
       "smart_action_tool": "an operation",
-      "smart_action_confirm_hint": "Review the changes below. Done applies only the checked changes; Reject discards this plan.",
+      "smart_action_confirm_hint": "Review the checked changes, then choose Confirm changes. Reject cancels this plan.",
       "smart_action_applying": "Applying the confirmed changes…",
       "smart_action_stopped": "Stopped. Changes already completed are kept; refresh the list to check the results.",
       "smart_action_tools": {
@@ -1828,7 +1828,12 @@
       "sync_mail": "Sync mail",
       "view_read": "Read",
       "delivery_deferred": "Quiet-hours summary",
-      "download_path": "Download directory"
+      "download_path": "Download directory",
+      "confirm_changes": "Confirm changes",
+      "scope_current_filters": "Current account and filters",
+      "scope_source_read_only": "The source mail is available for reference. Change the scope to modify it.",
+      "change_scope": "Change scope and run again",
+      "task_actions": "Selected tasks"
     },
     "sessions": {
       "detach": "Detach",
@@ -2203,7 +2208,14 @@
       "action_status": "Status",
       "more": "More",
       "all_scope": "All mail and tasks",
-      "history": "History"
+      "history": "History",
+      "discard_edits": "Discard unsaved changes",
+      "keep_editing": "Continue editing",
+      "same_filename": "Files with the same name",
+      "collision_rename": "Keep both (rename)",
+      "collision_skip": "Skip existing files",
+      "collision_overwrite": "Replace existing files",
+      "download_progress": "Downloading {current}/{total}: {filename}"
     },
     "make": {
       "title": "Waymark Mail development commands",
@@ -2348,10 +2360,6 @@
       "usage": "config import OLD.toml [--database auto|OLD.db] [CONFIRM]\nOmit CONFIRM to preview. Without --database, current mailbox data is kept.",
       "local_only": "Use Settings → Import old settings to upload a configuration, or run config import in the local command line.",
       "environment_missing": "Environment variable {name} is missing. Set it on this computer before importing or opening this configuration."
-    },
-    "ux.confirm_changes": "Confirm changes",
-    "ux.scope_current_filters": "Current account and filters",
-    "ux.scope_source_read_only": "The source mail is available for reference. Change the scope to modify it.",
-    "ux.change_scope": "Change scope and run again"
+    }
   }
 }

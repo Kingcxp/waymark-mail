@@ -42,7 +42,7 @@ from mailflow.settings import EditorKind, OptionSpec, SettingsSection
 from mailflow.themes import DEFAULT_THEME, ColorScheme, builtin_themes
 from mailflow_server.client import RemoteClient, RemoteUnsupported
 from textual.app import App
-from textual.containers import Horizontal, Vertical
+from textual.containers import Horizontal
 from textual.markup import escape
 from textual.screen import ModalScreen
 from textual.widgets import Button, Label, Static, Switch
@@ -51,7 +51,7 @@ from textual.worker import WorkerCancelled
 from mailflow_tui import credentials
 from mailflow_tui.labels import error_detail, redact_operation_logs
 from mailflow_tui.themes import apply_color_scheme
-from mailflow_tui.widgets import Input
+from mailflow_tui.widgets import ContentDialog, Input
 
 _SESSION_FILE = Path.home() / ".mailflow" / "tui-session.json"
 
@@ -150,6 +150,7 @@ class LoginScreen(ModalScreen[dict[str, str] | None]):
         width: 56;
         max-width: 95%;
         height: auto;
+        max-height: 90%;
         border: round $accent;
         background: $surface;
         padding: 1 2;
@@ -196,8 +197,10 @@ class LoginScreen(ModalScreen[dict[str, str] | None]):
 
     def compose(self) -> Any:
         # centered bordered panel like every other standalone dialog
-        with Vertical(id="login-dialog"):
-            yield Label(self._t("tui.remote_login_title"), id="login-title")
+        with ContentDialog(id="login-dialog"):
+            yield Label(
+                self._t("tui.remote_login_title"), id="login-title", classes="dialog-header"
+            )
             yield Label(self._t("tui.remote_server_url"), classes="field-label")
             yield Input(
                 value=str(self._session.get("url", "")),
@@ -210,7 +213,7 @@ class LoginScreen(ModalScreen[dict[str, str] | None]):
             yield Input(password=True, id="login-pass")
             yield Switch(value=bool(self._session.get("autologin")), id="login-save-password")
             yield Static(self._t("tui.remote_save_password"), id="login-hint")
-            with Horizontal(classes="dialog-actions"):
+            with Horizontal(classes="dialog-actions dialog-footer"):
                 yield Button(self._t("tui.remote_connect"), id="login-connect", variant="success")
                 yield Button(self._t("tui.btn_quit"), id="login-quit", variant="error")
             yield Static("", id="login-status")

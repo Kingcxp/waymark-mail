@@ -397,7 +397,7 @@ ActionModal {
 
 #mail-actions-buttons {
     height: auto;
-    width: 3fr;
+    width: 1fr;
 }
 
 #mail-actions-row1,
@@ -410,8 +410,10 @@ ActionModal {
 /* The three selects take two thirds of the row (2fr each) and the button
    container one third; every button stretches to the same width inside its
    row and min-width 0 keeps the container from overflowing the screen. */
+#mail-filter-controls { height: 3; }
+
 #mail-controls Select {
-    width: 2fr;
+    width: 1fr;
     min-width: 0;
     margin-right: 1;
 }
@@ -518,8 +520,8 @@ ActionTypeField > Button {
     padding: 0 1;
 }
 
-#actions-type-filter {
-    width: auto;
+#actions-buttons Button {
+    width: 1fr; min-width: 0; margin-right: 1;
 }
 
 #actions-hint {
@@ -1631,6 +1633,7 @@ UserProfileModal {
 /* Keep search controls usable in narrow terminals by separating query rows
    from category/level selectors and letting the query input absorb space. */
 #settings-search-row {
+    width: 1fr;
     dock: top;
     height: auto;
     margin: 0 1 1 1;
@@ -1712,3 +1715,11 @@ AssistedInput > Button { height: 3; }
 #install-tree, #repos-table { height: 1fr; min-height: 3; }
 #repos-actions Button { width: 1fr; min-width: 0; }
 ListEditor .list-editor-row Button { min-width: 8; height: 1; }
+
+/* Small terminals keep one full-width list; details remain available on open. */
+MailPane.narrow #mail-detail, ActionsPane.narrow #actions-detail { display: none; }
+MailPane.narrow #mail-table, ActionsPane.narrow #actions-table { width: 100%; }
+MailPane.narrow #mail-actions-row2, MailPane.narrow #mail-actions-row3 { display: none; }
+MailPane.narrow.analysing #mail-actions-row2, MailPane.narrow.analysing #mail-actions-row3 { display: block; }
+MailPane.narrow #mail-actions-row1 Button { height: 2; padding: 0 1; }
+ActionsPane.narrow #actions-buttons Button { height: 2; padding: 0 1; }
