@@ -428,11 +428,11 @@ async def test_smart_query_task_crud_requires_confirmation(
             assert mail_search.value == "Keep this mail search"
 
             router.mode = "edit"
-            app.query_one(TabbedContent).active = "tab-mail"
+            app.query_one(TabbedContent).active = "tab-actions"
             await pilot.pause()
-            search = mail_search
+            search = app.query_one("#actions-search", PromptInput)
             search.value = "清除 Project review 待办的结束时间"
-            await _smart_review(app, pilot)
+            await _smart_review(app, pilot, entry="actions-smart-action")
             await until(pilot, lambda: modal() is not None)
             prompt = modal()
             assert prompt is not None
@@ -460,7 +460,7 @@ async def test_smart_query_task_crud_requires_confirmation(
 
             router.mode = "unschedule"
             search.value = "清除 Project review 待办的截止时间"
-            await _smart_review(app, pilot)
+            await _smart_review(app, pilot, entry="actions-smart-action")
             await until(pilot, lambda: modal() is not None)
             app.screen.query_one("#smart-review-edit-0", Button).press()
             await until(
@@ -484,7 +484,7 @@ async def test_smart_query_task_crud_requires_confirmation(
 
             router.mode = "delete"
             search.value = "删除 Project review 待办"
-            await _smart_review(app, pilot)
+            await _smart_review(app, pilot, entry="actions-smart-action")
             await until(pilot, lambda: modal() is not None)
             assert len(await service.storage.list_custom_actions()) == 1
             app.screen.query_one("#smart-review-apply", Button).press()

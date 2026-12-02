@@ -754,7 +754,7 @@ class ToolRegistry:
                 ).casefold()
             )
         ]
-        if self._allowed_ids is not None:
+        if self._allowed_ids is not None and not self._read_only_mail:
             items = [item for item in items if item.mail_id in self._allowed_ids]
         if self._action_ids is not None:
             items = [item for item in items if item.item_id in self._action_ids]
@@ -999,7 +999,7 @@ class ToolRegistry:
             if include_hidden
             else await self._service.list_actions()
         )
-        if self._allowed_ids is not None:
+        if self._allowed_ids is not None and not self._read_only_mail:
             items = [item for item in items if item.mail_id in self._allowed_ids]
         target = next((item for item in items if item.item_id == item_id), None)
         if self._action_ids is not None:
