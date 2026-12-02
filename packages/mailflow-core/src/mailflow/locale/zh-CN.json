@@ -2041,7 +2041,7 @@
       "clear": "清空记录",
       "back": "返回",
       "history_toggle": "切换记录开关",
-      "history_enabled": "记录已开启，保留 30 天；不会恢复任务或确认。",
+      "history_enabled": "记录保留 {days} 天，不会恢复任务或确认。",
       "history_disabled": "记录已关闭。",
       "unverified": "尚未读取原文核实",
       "action_filters": "分类与标签筛选",
@@ -2132,7 +2132,15 @@
       "notification_test_sent": "测试消息已发送。",
       "source_account_missing": "此账户已不存在，请刷新后选择其他账户。",
       "compose_choose_account": "请先选择发件账户。",
-      "assistant_view_results": "查看结果（{count}）"
+      "assistant_view_results": "查看结果（{count}）",
+      "history_enable": "开启记录",
+      "history_disable": "关闭记录",
+      "history_clear_all": "清空全部记录",
+      "history_empty": "还没有保存的对话。",
+      "history_no_matches": "没有匹配的对话，请换个关键词或清空搜索。",
+      "history_delete_confirm": "删除这条对话记录？删除后无法恢复，邮件和待办不受影响。",
+      "history_clear_confirm": "清空当前会话的全部记录？包含搜索结果之外的记录，清空后无法恢复，邮件和待办不受影响。",
+      "history_disable_confirm": "停止保存对话，并清空当前会话的已有记录？清空后无法恢复，邮件和待办不受影响。"
     },
     "notifications": {
       "usage": "notifications <status|instant|important|tasks|quiet on/off [22:00 08:00]|check>"

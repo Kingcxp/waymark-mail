@@ -610,10 +610,11 @@ async def test_smart_action_deletes_only_after_confirmation(tmp_path: Path) -> N
             from textual.widgets import Checkbox
 
             included = prompt.query_one("#smart-review-mail-0-0", Checkbox)
+            apply_button = prompt.query_one("#smart-review-apply", Button)
             included.value = False
-            await until(pilot, lambda: prompt.query_one("#smart-review-apply", Button).disabled)
+            await until(pilot, lambda: apply_button.disabled)
             included.value = True
-            await until(pilot, lambda: not prompt.query_one("#smart-review-apply", Button).disabled)
+            await until(pilot, lambda: not apply_button.disabled)
             # nothing is removed while the dialog is open
             assert await service.count_mails() == 3
             # cancelling leaves the mailbox untouched

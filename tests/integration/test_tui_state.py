@@ -92,7 +92,7 @@ def host(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Any
         return await transport.handle_async_request(req)
 
     mock_http_client(monkeypatch, httpx.MockTransport(respond))
-    client = RemoteClient("http://fake", "admin", "secret")
+    client = RemoteClient("http://fake", "admin", "secret", session_id="tui-state-test")
     remote = bool(request.param)
     view = (
         RemoteServiceAdapter(client, json_value(service.snapshot()), I18n()) if remote else service
@@ -1474,3 +1474,114 @@ async def test_narrow_views_keep_actions_and_scrolling_dialogs_usable(host: Any)
         await pilot.press("enter")
         await settle(pilot)
         assert isinstance(app.screen, MailReader)
+
+
+async def test_assistant_history_keeps_selection_and_explains_destructive_changes(
+    host: Any,
+) -> None:
+    from mailflow.permissions import LOCAL_CONTEXT, PermissionContext, permission_scope
+    from mailflow_tui.workspace_screens import AssistantHistoryScreen
+
+    service, view, app, _emit, _failures = host
+    context = (
+        LOCAL_CONTEXT
+        if view is service
+        else PermissionContext(
+            sender="admin", provider="server", chat_id="tui-state-test", is_admin=True
+        )
+    )
+    with permission_scope(context):
+        await service.assistant_history.change({"retention_days": 45})
+        invoice = await service.assistant_history.add(
+            "Find invoice",
+            SmartActionResult(
+                final_text="Invoice found",
+                evidence=[
+                    {
+                        "kind": "mail",
+                        "id": "invoice",
+                        "title": "Invoice",
+                        "quote": "Total: 20",
+                        "verified": True,
+                    }
+                ],
+            ),
+        )
+        trip = await service.assistant_history.add(
+            "Plan trip", SmartActionResult(final_text="Trip details")
+        )
+        await service.assistant_history.add(
+            "Prepare meeting", SmartActionResult(final_text="Meeting details")
+        )
+
+    async with app.run_test(size=(80, 30)) as pilot:
+        await settle(pilot)
+        screen = AssistantHistoryScreen(view)
+        app.push_screen(screen)
+        await until(pilot, lambda: not screen.query_one("#history-toggle", Button).disabled)
+        selector = cast(Select[str], screen.query_one("#history-row", Select))
+        search = screen.query_one("#history-search", Input)
+        body = screen.query_one("#history-text", TextArea)
+        selector.value = invoice
+        await until(pilot, lambda: "Total: 20" in body.text)
+        assert not screen.query_one("#history-open", Button).disabled
+        assert "45" in text(screen, "#workflow-status")
+        search.focus()
+        await pilot.press("enter")
+        await until(pilot, lambda: not screen.query_one("#history-toggle", Button).disabled)
+        assert selector.value == invoice and "Total: 20" in body.text
+        search.value = "trip"
+        await pilot.press("enter")
+        await until(pilot, lambda: "Trip details" in body.text)
+        assert selector.value == trip and "Total: 20" not in body.text
+        assert screen.query_one("#history-open", Button).disabled
+        search.value = "no matching conversation"
+        await pilot.press("enter")
+        await until(pilot, lambda: not body.text)
+        assert screen.query_one("#history-clear", Button).disabled
+        search.value = ""
+        await pilot.press("enter")
+        await until(pilot, lambda: not screen.query_one("#history-clear", Button).disabled)
+        selector.value = invoice
+        await until(pilot, lambda: "Total: 20" in body.text)
+        screen.query_one("#history-delete", Button).press()
+        await until(pilot, lambda: isinstance(app.screen, ConfirmModal))
+        app.screen.query_one("#confirm-cancel", Button).press()
+        await until(pilot, lambda: not screen.query_one("#history-delete", Button).disabled)
+        assert selector.value == invoice
+        assert len((await view.workspace_call("assistant_history"))["records"]) == 3
+        screen.query_one("#history-delete", Button).press()
+        await until(pilot, lambda: isinstance(app.screen, ConfirmModal))
+        app.screen.query_one("#confirm-run", Button).press()
+        await until(pilot, lambda: selector.value == trip and "Trip details" in body.text)
+        search.value = "trip"
+        search.focus()
+        await pilot.press("enter")
+        await until(pilot, lambda: not screen.query_one("#history-clear", Button).disabled)
+        screen.query_one("#history-clear", Button).press()
+        await until(pilot, lambda: isinstance(app.screen, ConfirmModal))
+        assert view.t("experience.history_clear_confirm") in text(app.screen, "#confirm-body")
+        app.screen.query_one("#confirm-run", Button).press()
+        await until(pilot, lambda: not screen.query_one("#history-toggle", Button).disabled)
+        assert not (await view.workspace_call("assistant_history"))["records"]
+        assert not body.text and screen.query_one("#history-open", Button).disabled
+        screen.query_one("#history-toggle", Button).press()
+        await until(pilot, lambda: isinstance(app.screen, ConfirmModal))
+        app.screen.query_one("#confirm-cancel", Button).press()
+        await until(pilot, lambda: not screen.query_one("#history-toggle", Button).disabled)
+        assert (await view.workspace_call("assistant_history"))["retention_days"] == 45
+        screen.query_one("#history-toggle", Button).press()
+        await until(pilot, lambda: isinstance(app.screen, ConfirmModal))
+        app.screen.query_one("#confirm-run", Button).press()
+        await until(pilot, lambda: not screen.query_one("#history-toggle", Button).disabled)
+        assert (await view.workspace_call("assistant_history"))["retention_days"] == 0
+        screen.query_one("#history-toggle", Button).press()
+        await until(
+            pilot,
+            lambda: (
+                str(screen.query_one("#history-toggle", Button).label)
+                == view.t("experience.history_disable")
+                and not screen.query_one("#history-toggle", Button).disabled
+            ),
+        )
+        assert (await view.workspace_call("assistant_history"))["retention_days"] == 45

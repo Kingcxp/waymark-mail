@@ -1602,7 +1602,12 @@ async def test_compose_dialog_preserves_input_and_requires_a_fresh_review(
         screen = ComposeScreen(service)
         app.push_screen(screen)
         await pilot.pause()
-        await until(pilot, lambda: screen.query_one("#compose-account", Select).value == "acct-1")
+        await until(
+            pilot,
+            lambda: (
+                cast(Select[str], screen.query_one("#compose-account", Select)).value == "acct-1"
+            ),
+        )
         assert not screen.query_one("#compose-save", Button).disabled
         assert screen.query_one("#compose-upload", Button).disabled
         screen.query_one("#compose-to", Input).value = "friend@example.com"

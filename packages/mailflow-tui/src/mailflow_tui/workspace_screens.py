@@ -6,11 +6,13 @@ import asyncio
 import base64
 import contextlib
 import mimetypes
+from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
+from zoneinfo import ZoneInfo
 
 from mailflow.domain import ReplyDraft, ReplyState
-from mailflow.errors import error_text
+from mailflow.errors import error_text, translated_error
 from mailflow.mail_query import MailQuery
 from mailflow.service import MailFlowService
 from mailflow.themes import ButtonVariant
@@ -678,6 +680,9 @@ class AssistantHistoryScreen(WorkflowScreen):
         self.rows: list[dict[str, Any]] = []
         self.enabled = True
         self.busy = False
+        self.loaded = False
+        self.retention_days = 30
+        self._query = ""
 
     def compose(self) -> ComposeResult:
         with ContentDialog():
@@ -694,7 +699,7 @@ class AssistantHistoryScreen(WorkflowScreen):
                 "toggle": "warning",
             }
             for row in [
-                [("open", "source"), ("delete", "delete"), ("clear", "clear")],
+                [("open", "source"), ("delete", "delete"), ("clear", "history_clear_all")],
                 [("toggle", "history_toggle"), ("close", "back")],
             ]:
                 with Horizontal():
@@ -703,26 +708,68 @@ class AssistantHistoryScreen(WorkflowScreen):
                             self.t("experience." + key),
                             id="history-" + name,
                             variant=variants.get(name, "default"),
-                            disabled=name in {"open", "delete"},
+                            disabled=name != "close",
                         )
 
     async def load_data(self) -> None:
-        await self.reload_rows()
+        self.busy = True
+        self.update_controls()
+        try:
+            await self.reload_rows()
+        finally:
+            self.busy = False
+            self.update_controls()
 
     async def reload_rows(self) -> None:
-        state = await self.service.workspace_call(
-            "assistant_history", {"query": self.query_one("#history-search", Input).value}
-        )
+        selector = cast(Select[str], self.query_one("#history-row", Select))
+        selected = selector.value
+        position = next((i for i, row in enumerate(self.rows) if row["id"] == selected), 0)
+        query = self.query_one("#history-search", Input).value.strip()
+        state = await self.service.workspace_call("assistant_history", {"query": query})
         self.rows = state["records"]
         self.enabled = bool(state["retention_days"])
-        self.status(
-            self.t("experience.history_enabled" if self.enabled else "experience.history_disabled")
-        )
-        cast(Select[str], self.query_one("#history-row", Select)).set_options(
-            [(r["at"][:16] + " · " + r["request"][:80], r["id"]) for r in self.rows]
-        )
-        self.query_one("#history-text", TextArea).load_text("")
-        cast(Select[str], self.query_one("#history-ref", Select)).set_options([])
+        if self.enabled:
+            self.retention_days = int(state["retention_days"])
+        self._query = query
+        self.loaded = True
+        zone = ZoneInfo(self.service.config.general.timezone)
+        with self.prevent(Select.Changed):
+            selector.set_options(
+                [
+                    (
+                        datetime.fromisoformat(row["at"])
+                        .astimezone(zone)
+                        .strftime("%Y-%m-%d %H:%M")
+                        + " · "
+                        + " ".join(row["request"].split())[:80],
+                        row["id"],
+                    )
+                    for row in self.rows
+                ]
+            )
+            if self.rows:
+                selector.value = (
+                    selected
+                    if any(row["id"] == selected for row in self.rows)
+                    else self.rows[min(position, len(self.rows) - 1)]["id"]
+                )
+            self._show_row()
+        self._show_status()
+
+    def _show_status(self) -> None:
+        lines = [
+            self.t(
+                "experience.history_enabled" if self.enabled else "experience.history_disabled",
+                days=self.retention_days,
+            )
+        ]
+        if not self.rows:
+            lines.append(
+                self.t(
+                    "experience.history_no_matches" if self._query else "experience.history_empty"
+                )
+            )
+        self.status("\n".join(lines))
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         if event.input.id == "history-search":
@@ -737,27 +784,51 @@ class AssistantHistoryScreen(WorkflowScreen):
                 if name == "open"
                 else any(row["id"] == selected for row in self.rows)
                 if name == "delete"
+                else bool(self.rows)
+                if name == "clear"
                 else True
             )
-            self.query_one("#history-" + name, Button).disabled = self.busy or not available
+            self.query_one("#history-" + name, Button).disabled = (
+                self.busy or not self.loaded or not available
+            )
+        self.query_one("#history-toggle", Button).label = self.t(
+            "experience.history_disable" if self.enabled else "experience.history_enable"
+        )
+        for ident in ("history-row", "history-ref"):
+            self.query_one("#" + ident, Select).disabled = self.busy or not self.loaded
 
     def on_select_changed(self, event: Select.Changed) -> None:
-        if event.select.id == "history-row":
-            row = next((r for r in self.rows if r["id"] == event.value), None)
-            if row:
-                text = row["request"] + "\n\n" + row["answer"]
-                for ref in row["references"]:
-                    text += (
-                        "\n\n"
-                        + ref["title"]
-                        + "\n"
-                        + (ref["quote"] if ref["verified"] else self.t("experience.unverified"))
-                    )
-                self.query_one("#history-text", TextArea).load_text(text)
-                cast(Select[str], self.query_one("#history-ref", Select)).set_options(
-                    [(r["title"], r["kind"] + ":" + r["id"]) for r in row["references"]]
-                )
+        if event.select.id == "history-row" and not self.busy:
+            self._show_row()
         self.update_controls()
+
+    def _show_row(self) -> None:
+        selected = cast(Select[str], self.query_one("#history-row", Select)).value
+        row = next((r for r in self.rows if r["id"] == selected), None)
+        body = ""
+        references: list[dict[str, Any]] = []
+        if row:
+            body = row["request"] + "\n\n" + row["answer"]
+            references = row["references"]
+            for ref in references:
+                body += (
+                    "\n\n"
+                    + ref["title"]
+                    + "\n"
+                    + (ref["quote"] if ref["verified"] else self.t("experience.unverified"))
+                )
+        text = self.query_one("#history-text", TextArea)
+        if text.text != body:
+            text.load_text(body)
+        selector = cast(Select[str], self.query_one("#history-ref", Select))
+        previous = selector.value
+        choices = [(r["title"], r["kind"] + ":" + r["id"]) for r in references]
+        with self.prevent(Select.Changed):
+            selector.set_options(choices)
+            if choices:
+                selector.value = (
+                    previous if any(value == previous for _, value in choices) else choices[0][1]
+                )
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         event.stop()
@@ -765,8 +836,9 @@ class AssistantHistoryScreen(WorkflowScreen):
         if ident == "history-close":
             self.dismiss(None)
         elif ident == "history-open" and not self.busy:
-            value = str(cast(Select[str], self.query_one("#history-ref", Select)).value)
-            self.dismiss(value.split(":", 1))
+            value = cast(Select[str], self.query_one("#history-ref", Select)).value
+            if isinstance(value, str):
+                self.dismiss(value.split(":", 1))
         elif ident in {"history-delete", "history-clear", "history-toggle"}:
             self.start_operation(ident)
 
@@ -788,8 +860,26 @@ class AssistantHistoryScreen(WorkflowScreen):
                 if ident == "history-delete"
                 else {"clear": True}
                 if ident == "history-clear"
-                else {"retention_days": 0 if self.enabled else 30}
+                else {"retention_days": 0 if self.enabled else self.retention_days}
             )
+            confirmation = (
+                "history_delete_confirm"
+                if ident == "history-delete"
+                else "history_clear_confirm"
+                if ident == "history-clear"
+                else "history_disable_confirm"
+                if self.enabled
+                else ""
+            )
+            if confirmation:
+                row = next((r for r in self.rows if r["id"] == values.get("record_id")), None)
+                message = self.t("experience." + confirmation)
+                if row:
+                    message += "\n\n" + row["request"]
+                self._show_status()
+                if not await self.ask(self.confirmation(message)):
+                    return
+            self.status(self.t("tui.loading"))
             await self.service.workspace_call("assistant_history_change", values)
             await self.reload_rows()
         except Exception as exc:
@@ -1205,7 +1295,7 @@ class ComposeScreen(WorkflowScreen):
                 self.query_one("#compose-body", TextArea).load_text(self.draft.body)
             else:
                 accounts = [a for a in self.service.snapshot().accounts if a.enabled]
-                selector = self.query_one("#compose-account", Select)
+                selector = cast(Select[str], self.query_one("#compose-account", Select))
                 if len(accounts) == 1 and selector.value is Select.NULL:
                     selector.value = accounts[0].account_id
             self.sync_controls()
@@ -1296,7 +1386,7 @@ class ComposeScreen(WorkflowScreen):
         if self.draft is None:
             account = cast(Select[str], self.query_one("#compose-account", Select)).value
             if account is Select.NULL:
-                raise ValueError(self.t("experience.compose_choose_account"))
+                raise translated_error(ValueError, self.t, "experience.compose_choose_account")
             self.draft = ReplyDraft.model_validate(
                 await self.service.workspace_call(
                     "compose", {"kind": "new", "account_id": str(account), **self.values()}

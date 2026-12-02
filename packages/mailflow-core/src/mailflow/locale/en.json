@@ -2041,7 +2041,7 @@
       "clear": "Clear history",
       "back": "Back",
       "history_toggle": "Toggle history",
-      "history_enabled": "History enabled for 30 days; tasks and confirmations are never restored.",
+      "history_enabled": "History is kept for {days} days. Tasks and confirmations are not resumed.",
       "history_disabled": "History disabled.",
       "unverified": "Original text has not been checked",
       "action_filters": "Category and tag filters",
@@ -2132,7 +2132,15 @@
       "notification_test_sent": "Test message sent.",
       "source_account_missing": "The account is no longer available. Refresh and choose another account.",
       "compose_choose_account": "Choose a sending account.",
-      "assistant_view_results": "View results ({count})"
+      "assistant_view_results": "View results ({count})",
+      "history_enable": "Enable history",
+      "history_disable": "Disable history",
+      "history_clear_all": "Clear all history",
+      "history_empty": "No saved conversations yet.",
+      "history_no_matches": "No matching conversations. Try another keyword or clear the search.",
+      "history_delete_confirm": "Delete this saved conversation? This cannot be undone. Your mail and tasks will stay unchanged.",
+      "history_clear_confirm": "Delete all saved conversations in this session, including those outside the current search? This cannot be undone. Your mail and tasks will stay unchanged.",
+      "history_disable_confirm": "Stop saving conversations and delete the existing history in this session? This cannot be undone. Your mail and tasks will stay unchanged."
     },
     "notifications": {
       "usage": "notifications <status|instant|important|tasks|quiet on/off [22:00 08:00]|check>"

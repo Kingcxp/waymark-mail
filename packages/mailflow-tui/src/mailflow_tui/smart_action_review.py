@@ -13,6 +13,7 @@ from typing import Any, ClassVar, cast
 from zoneinfo import ZoneInfo
 
 from mailflow.domain import ActionItem, PendingOperation, SmartActionResult
+from mailflow.errors import translated_error
 from mailflow.service import MailFlowService
 from rich.text import Text
 from textual import events
@@ -415,7 +416,7 @@ class SmartActionReviewModal(ModalScreen[SmartActionResult | None]):
             if kind == "mail":
                 record = await self._service.get_mail(identity)
                 if record is None:
-                    raise ValueError(self._t("experience.record_missing"))
+                    raise translated_error(ValueError, self._t, "experience.record_missing")
                 screen = MailReader(self._service, record)
             else:
                 item = next(
@@ -427,7 +428,7 @@ class SmartActionReviewModal(ModalScreen[SmartActionResult | None]):
                     None,
                 )
                 if item is None:
-                    raise ValueError(self._t("experience.record_missing"))
+                    raise translated_error(ValueError, self._t, "experience.record_missing")
                 screen = ActionModal(self._service, item, read_only=True)
             await cast(Any, self).app.push_screen_wait(screen)
         except Exception as exc:
