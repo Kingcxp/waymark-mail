@@ -532,6 +532,7 @@ class EntryFormScreen(ModalScreen[dict[str, Any] | None]):
         self._initial_provider = str(self._values.get("provider") or self._default_provider)
         self._active_provider = self._initial_provider
         self._preset_values: dict[str, str] = {}
+        self._preset_chosen = self._editing
 
     def _t(self, key: str, **params: Any) -> str:
         return self._service.t(key, **params)
@@ -1464,25 +1465,54 @@ class EntryFormScreen(ModalScreen[dict[str, Any] | None]):
             self._sync_actions()
         elif event.select.id == "extra-preset":
             provider, selected = self._current_provider(), _select_text(event.select)
-            if self._preset_values.get(provider) == selected:
-                return
-            self._preset_values[provider] = selected
-            advanced = self.query_one_optional("#extra-advanced", Collapsible)
-            if advanced is not None:
-                advanced.collapsed = selected != "custom"
-            await self._cancel_test()
-            from mailflow_mail_imap.plugin import PRESETS
+            if self._preset_values.get(provider) != selected:
+                self._preset_chosen = True
+                await self._apply_mail_preset(selected, replace=True)
 
-            preset = PRESETS.get(selected)
-            if preset:
-                for field_id, value in preset.items():
-                    node = self.query_one_optional(f"#extra-{_slug(field_id)}")
-                    if isinstance(node, Input):
-                        node.value = str(value)
-                    elif isinstance(node, StateButton):
-                        node.value = bool(value)
+    async def _apply_mail_preset(self, selected: str, *, replace: bool) -> None:
+        from mailflow_mail_imap.plugin import PRESETS
+
+        provider = self._current_provider()
+        previous = PRESETS.get(self._preset_values.get(provider, ""), {})
+        self._preset_values[provider] = selected
+        advanced = self.query_one_optional("#extra-advanced", Collapsible)
+        if advanced is not None:
+            advanced.collapsed = selected != "custom"
+        await self._cancel_test()
+        for field_id, value in PRESETS.get(selected, {}).items():
+            node = self.query_one_optional(f"#extra-{_slug(field_id)}")
+            if isinstance(node, Input):
+                if replace or not node.value or node.value == str(previous.get(field_id, "")):
+                    node.value = str(value)
+            elif isinstance(node, StateButton) and (
+                replace or node.value == previous.get(field_id, node.value)
+            ):
+                node.value = bool(value)
+
+    async def _suggest_mail_preset(self, address: str) -> None:
+        if self._group != "accounts" or self._preset_chosen or self._current_provider() != "imap":
+            return
+        domain = address.strip().lower().partition("@")[2]
+        preset = {
+            "qq.com": "qq",
+            "foxmail.com": "qq",
+            "163.com": "163",
+            "gmail.com": "gmail",
+            "googlemail.com": "gmail",
+            "outlook.com": "outlook",
+            "hotmail.com": "outlook",
+            "live.com": "outlook",
+            "msn.com": "outlook",
+        }.get(domain)
+        choice = self.query_one_optional("#extra-preset", Select)
+        if preset and choice is not None and choice.value != preset:
+            with choice.prevent(Select.Changed):
+                choice.value = preset
+            await self._apply_mail_preset(preset, replace=False)
 
     async def on_input_changed(self, event: Input.Changed) -> None:
+        if event.input.id == "field-email":
+            await self._suggest_mail_preset(event.input.value)
         if (
             event.input.id
             and event.input.id.startswith(("field-", "extra-"))

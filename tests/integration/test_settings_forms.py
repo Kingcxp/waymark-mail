@@ -45,6 +45,19 @@ async def test_mailbox_presets_are_selectable_and_save_real_server_settings(tmp_
                 assert all(
                     button.region.height == 1 for button in form.query(".dialog-actions Button")
                 )
+                form.query_one("#field-email", Input).value = "person@gmail.com"
+                await pilot.pause()
+                assert preset.value == "gmail"
+                form.query_one("#extra-imap-host", Input).value = "imap.private.example"
+                form.query_one("#field-email", Input).value = "person@outlook.com"
+                await pilot.pause()
+                assert preset.value == "outlook"
+                assert form.query_one("#extra-imap-host", Input).value == "imap.private.example"
+                preset.value = "qq"
+                await pilot.pause()
+                form.query_one("#field-email", Input).value = "person@gmail.com"
+                await pilot.pause()
+                assert preset.value == "qq"  # An explicit choice takes precedence.
                 preset.focus()
                 await pilot.press("enter", "down", "enter")
                 await pilot.pause()
