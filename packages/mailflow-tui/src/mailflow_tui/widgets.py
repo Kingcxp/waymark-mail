@@ -70,6 +70,9 @@ class ContentDialog(VerticalScroll):
     ContentDialog Button { width: 1fr; min-width: 0; margin-right: 1; }
     """
 
+    def on_resize(self, _event: events.Resize) -> None:
+        self.set_class(self.screen.size.height < 30, "short-dialog")
+
 
 def _label_ready(select: Select[object]) -> bool:
     """Whether the Select's current-value label finished composing."""
@@ -77,9 +80,6 @@ def _label_ready(select: Select[object]) -> bool:
         return bool(select.query("SelectCurrent #label"))
     except QueryError:
         return False
-
-    def on_resize(self, _event: events.Resize) -> None:
-        self.set_class(self.screen.size.height < 30, "short-dialog")
 
 
 class StateButton(Button):

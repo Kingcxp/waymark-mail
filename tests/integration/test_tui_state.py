@@ -1585,3 +1585,9 @@ async def test_assistant_history_keeps_selection_and_explains_destructive_change
             ),
         )
         assert (await view.workspace_call("assistant_history"))["retention_days"] == 45
+        await pilot.resize_terminal(60, 24)
+        await pilot.pause()
+        close = screen.query_one("#history-close", Button)
+        assert close.region.bottom <= 24 and close.region.right <= 60
+        assert await pilot.click("#history-close")
+        await until(pilot, lambda: app.screen is not screen)

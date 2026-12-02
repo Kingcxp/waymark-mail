@@ -698,18 +698,19 @@ class AssistantHistoryScreen(WorkflowScreen):
                 "clear": "error",
                 "toggle": "warning",
             }
-            for row in [
-                [("open", "source"), ("delete", "delete"), ("clear", "history_clear_all")],
-                [("toggle", "history_toggle"), ("close", "back")],
-            ]:
-                with Horizontal():
-                    for name, key in row:
-                        yield Button(
-                            self.t("experience." + key),
-                            id="history-" + name,
-                            variant=variants.get(name, "default"),
-                            disabled=name != "close",
-                        )
+            with Vertical(classes="dialog-footer"):
+                for row in [
+                    [("open", "source"), ("delete", "delete"), ("clear", "history_clear_all")],
+                    [("toggle", "history_toggle"), ("close", "back")],
+                ]:
+                    with Horizontal():
+                        for name, key in row:
+                            yield Button(
+                                self.t("experience." + key),
+                                id="history-" + name,
+                                variant=variants.get(name, "default"),
+                                disabled=name != "close",
+                            )
 
     async def load_data(self) -> None:
         self.busy = True
