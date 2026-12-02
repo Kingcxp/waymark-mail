@@ -292,11 +292,13 @@ class ToolRegistry:
         progress: Any = None,
         records: list[MailRecord] | None = None,
         action_ids: list[str] | None = None,
+        read_only_mail: bool = False,
     ) -> None:
         self._service = service
         self._scoped_records = records
         self._allowed_ids = {r.record_id for r in records} if records is not None else None
         self._action_ids = set(action_ids) if action_ids is not None else None
+        self._read_only_mail = read_only_mail
         self.matched_actions: dict[str, ActionItem] = {}
         self.matched_plugins: dict[str, dict[str, Any]] = {}
         self._allow_mail_delete = allow_mail_delete
@@ -566,6 +568,8 @@ class ToolRegistry:
         )
         if self._allowed_ids is not None and any(rid not in self._allowed_ids for rid in ids):
             raise ToolError("mail is outside the user-selected scope")
+        if ids and self._read_only_mail:
+            raise ToolError(self._service.t("ux.scope_source_read_only"))
         action = cast(
             Callable[[str, dict[str, Any]], Awaitable[tuple[str, PendingOperation | None]]],
             cast(ManagementService, self._service).assistant_tool,
@@ -798,6 +802,8 @@ class ToolRegistry:
     async def _tool_delete_mail(
         self, arguments: dict[str, Any]
     ) -> tuple[str, PendingOperation | None]:
+        if self._read_only_mail:
+            raise ToolError(self._service.t("ux.scope_source_read_only"))
         if not self._allow_mail_delete:
             raise ToolError(self._service.t("tui.smart_action_delete_requires_explicit"))
         ids_supplied = "record_ids" in arguments
@@ -1078,6 +1084,7 @@ async def run_agent(
     records: list[MailRecord] | None = None,
     conversation: list[dict[str, str]] | None = None,
     action_ids: list[str] | None = None,
+    read_only_mail: bool = False,
 ) -> SmartActionResult:
     """Execute one free-form instruction as a bounded tool-calling loop.
 
@@ -1106,6 +1113,7 @@ async def run_agent(
         progress=progress,
         records=records,
         action_ids=action_ids,
+        read_only_mail=read_only_mail,
     )
     specs = registry.specs()
     llm_ids = [llm.llm_id for llm in service.config.llms]

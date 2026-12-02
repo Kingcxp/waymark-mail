@@ -7,6 +7,7 @@ import contextlib
 import logging
 from collections import deque
 from collections.abc import Sequence
+from copy import deepcopy
 from datetime import UTC, datetime
 from typing import Any, ClassVar, cast
 from zoneinfo import ZoneInfo
@@ -23,7 +24,7 @@ from textual.widgets import Button, Checkbox, Markdown, Static
 from mailflow_tui.action_types import ActionTypeField
 from mailflow_tui.animation import MailAnimation, Scene
 from mailflow_tui.labels import error_message
-from mailflow_tui.pickers import AssistedInput
+from mailflow_tui.pickers import AssistedInput, PopupMenu
 from mailflow_tui.widgets import Input, TextArea
 
 logger = logging.getLogger(__name__)
@@ -49,6 +50,8 @@ class SmartActionReviewModal(ModalScreen[SmartActionResult | None]):
             for key, value in (scope or {}).items()
         }
         self._scope_name = scope_name
+        self._original_scope = deepcopy(self._scope)
+        self._original_scope_name = scope_name
         self._conversation = [dict(message) for message in conversation or []]
         self._operations: list[PendingOperation] = []
         self._labels: dict[int, Static] = {}
@@ -140,6 +143,7 @@ class SmartActionReviewModal(ModalScreen[SmartActionResult | None]):
                 yield Static(self._t("tui.smart_action_request"), id="smart-action-request-title")
                 yield Static(self._instruction, id="smart-action-request", markup=False)
                 yield Static(self._scope_text(), id="smart-action-scope", markup=False)
+                yield Button(self._t("ux.change_scope"), id="smart-change-scope")
                 yield MailAnimation(id="smart-action-animation")
                 yield Static("", id="smart-action-log", markup=False)
                 yield Markdown("", id="smart-action-result")
@@ -195,7 +199,15 @@ class SmartActionReviewModal(ModalScreen[SmartActionResult | None]):
         self.query_one("#smart-review-cancel", Button).disabled = self._stopping
         self.query_one("#smart-review-apply", Button).display = not busy
         self.query_one("#smart-review-apply", Button).disabled = self._stopping
+        self.query_one("#smart-review-apply", Button).label = self._t(
+            "ux.confirm_changes"
+            if self._state == "review" and self._operations
+            else "tui.smart_action_finish"
+        )
         self.query_one("#smart-review-operations").disabled = busy or self._stopping
+        scope_button = self.query_one("#smart-change-scope", Button)
+        scope_button.display = bool(self._original_scope)
+        scope_button.disabled = self._apply_started or self._stopping
         animation = self.query_one("#smart-action-animation", MailAnimation)
         app = cast(App[object], self.app)  # pyright: ignore[reportUnknownMemberType]
         animation.display = busy or (self._state == "review" and bool(self._operations))
@@ -474,6 +486,7 @@ class SmartActionReviewModal(ModalScreen[SmartActionResult | None]):
         for ident, key in (
             ("smart-review-cancel", "tui.smart_action_reject"),
             ("smart-action-cancel", "tui.btn_cancel"),
+            ("smart-change-scope", "ux.change_scope"),
             ("smart-review-apply", "tui.smart_action_finish"),
         ):
             self.query_one(f"#{ident}", Button).label = self._t(key)
@@ -493,7 +506,11 @@ class SmartActionReviewModal(ModalScreen[SmartActionResult | None]):
     async def on_button_pressed(self, event: Button.Pressed) -> None:
         event.stop()
         ident = event.button.id or ""
-        if ident in {"smart-action-cancel", "smart-review-cancel"}:
+        if ident == "smart-change-scope":
+            self.run_worker(
+                self._change_scope(), group="smart-scope", exclusive=True, exit_on_error=False
+            )
+        elif ident in {"smart-action-cancel", "smart-review-cancel"}:
             self.action_cancel()
         elif ident == "smart-review-apply" and self._state in {"review", "failed"}:
             if self._state == "failed":
@@ -523,6 +540,49 @@ class SmartActionReviewModal(ModalScreen[SmartActionResult | None]):
         operation = self._operations[index]
         operation.arguments.update(values)
         self._labels[index].update(self._description(index, operation))
+
+    async def _change_scope(self) -> None:
+        choice = await PopupMenu(
+            [
+                (self._original_scope_name, "original"),
+                (self._t("assistant.all"), "all"),
+            ],
+            anchor=self.query_one("#smart-change-scope", Button),
+        ).choose(self)
+        if choice is None or self._apply_started or self._stopping:
+            return
+        self._stopping = True
+        self._sync_controls()
+        try:
+            if self._operation_task is not None and not self._operation_task.done():
+                self._operation_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await self._operation_task
+            await self._discard_plan()
+            self._scope = deepcopy(self._original_scope) if choice == "original" else {}
+            self._scope_name = (
+                self._original_scope_name if choice == "original" else self._t("assistant.all")
+            )
+            self._conversation.clear()
+            self._result = None
+            self._operations.clear()
+            self._log_entries.clear()
+            self.query_one("#smart-action-scope", Static).update(self._scope_text())
+            for ident in (
+                "smart-action-result",
+                "smart-action-objects",
+                "smart-review-operations",
+                "smart-review-error",
+            ):
+                self.query_one("#" + ident).display = False
+            self._state = "running"
+        except Exception as exc:
+            self._state = "failed"
+            self._show_error(exc)
+        finally:
+            self._stopping = False
+            self._sync_controls()
+        self._start_operation()
 
     def action_cancel(self) -> None:
         if not self._stopping and self._state != "closed":

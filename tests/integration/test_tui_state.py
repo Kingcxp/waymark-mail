@@ -695,8 +695,7 @@ async def test_search_scope_matches_smart_tools_and_deleted_actions_stay_hidden(
         await settle(pilot)
         stored = await service.storage.get_mail("target")
         assert stored.manual_urgency is Urgency.AD and stored.auto_urgency is Urgency.IMPORTANT
-        table.focus()
-        await pilot.press("ctrl+enter")
+        await pilot.click("#mail-table", offset=(2, 1))
         app.query_one("#urgency-select", Select).value = "auto"
         await settle(pilot)
         assert (await service.storage.get_mail("target")).manual_urgency is None

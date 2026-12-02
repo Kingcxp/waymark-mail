@@ -50,6 +50,8 @@ logger = logging.getLogger("mailflow.storage.sqlite")
 
 
 class SQLiteStorage:
+    query_features = frozenset({"extended"})
+
     def __init__(self, config: StorageConfig) -> None:
         self._path = config.path or ":memory:"
         self._options = config.options
@@ -222,6 +224,7 @@ class SQLiteStorage:
         return MailRecord.model_validate_json(row[0]) if row else None
 
     async def query_mails(self, query: MailQuery) -> MailPage:
+        query.validate_text()
         clauses: list[str] = []
         values: list[Any] = []
 
@@ -261,7 +264,9 @@ class SQLiteStorage:
                 "instr(casefold(COALESCE(json_extract(record_json, '$.mail.sender.name'), '') || ' <' || json_extract(record_json, '$.mail.sender.address') || '>'), ?) > 0",
                 query.sender.casefold(),
             )
-        if query.text:
+        if query.text and (query.regex or query.case_sensitive):
+            clauses.append("mail_text_matches(record_json) = 1")
+        elif query.text:
             where("instr(search_text, ?) > 0", query.text.casefold())
         condition = " WHERE " + " AND ".join(clauses) if clauses else ""
         offset, limit = max(0, query.offset), min(500, max(1, query.limit))
@@ -269,13 +274,30 @@ class SQLiteStorage:
         def read_page() -> MailPage:
             conn = self._check_conn()
             conn.create_function("casefold", 1, fold)
+            conn.create_function(
+                "mail_text_matches",
+                1,
+                lambda value: query.text_matches(
+                    searchable_record_text(MailRecord.model_validate_json(value))
+                ),
+            )
+            order = "received_ts DESC, record_id"
+            if query.sort == "urgency":
+                order = (
+                    "CASE COALESCE(json_extract(record_json, '$.manual_urgency'), "
+                    "json_extract(record_json, '$.auto_urgency')) "
+                    "WHEN 'urgent' THEN 3 WHEN 'important' THEN 2 "
+                    "WHEN 'info' THEN 1 ELSE 0 END DESC, " + order
+                )
             total = int(
                 conn.execute("SELECT COUNT(*) FROM mails" + condition, values).fetchone()[0]
             )
             rows = conn.execute(
                 "SELECT record_json FROM mails"
                 + condition
-                + " ORDER BY received_ts DESC, record_id LIMIT ? OFFSET ?",
+                + " ORDER BY "
+                + order
+                + " LIMIT ? OFFSET ?",
                 [*values, limit, offset],
             ).fetchall()
             return MailPage(

@@ -431,6 +431,8 @@ def create_app(service: MailFlowService) -> FastAPI:
                     account_id=str(body.get("account_id", "")),
                     conversation=body.get("conversation"),
                     action_ids=body.get("action_ids"),
+                    mail_query=body.get("mail_query"),
+                    action_filters=body.get("action_filters"),
                     progress=progress,
                 )
             operation = asyncio.create_task(

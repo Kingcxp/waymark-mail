@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -12,15 +14,44 @@ from mailflow.ocr import searchable_record_text
 
 class MailQuery(BaseModel):
     text: str = ""
+    regex: bool = False
+    case_sensitive: bool = False
+    sort: Literal["time", "urgency"] = "time"
     account_id: str = ""
     sender: str = ""
     after: datetime | None = None
     before: datetime | None = None
     state: str = "inbox"
     urgency: str = ""
+    expired: bool = False
     offset: int = 0
     limit: int = 200
     relative_days: int | None = None
+
+    def validate_text(self) -> None:
+        if self.regex and self.text:
+            re.compile(self.text, 0 if self.case_sensitive else re.IGNORECASE)
+
+    def text_matches(self, text: str) -> bool:
+        if not self.text:
+            return True
+        if self.regex:
+            return (
+                re.search(self.text, text, 0 if self.case_sensitive else re.IGNORECASE) is not None
+            )
+        if self.case_sensitive:
+            return self.text in text
+        return self.text.casefold() in text.casefold()
+
+    def ordered(self, records: list[MailRecord]) -> list[MailRecord]:
+        return sorted(
+            records,
+            key=lambda r: (
+                -r.effective_urgency.rank if self.sort == "urgency" else 0,
+                -to_utc(r.mail.received_at).timestamp(),
+                r.record_id,
+            ),
+        )
 
     def resolved(self, now: datetime) -> MailQuery:
         if self.relative_days is None:
@@ -51,9 +82,7 @@ class MailQuery(BaseModel):
             "pending": record.analysis_state in {"pending", "analysing"},
             "failed": record.analysis_state == "failed",
         }
-        return states.get(self.state, True) and (
-            not self.text or self.text.casefold() in searchable_record_text(record).casefold()
-        )
+        return states.get(self.state, True) and self.text_matches(searchable_record_text(record))
 
 
 class MailPage(BaseModel):

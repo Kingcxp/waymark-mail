@@ -480,6 +480,7 @@ class SelectionTable(DataTable[Any]):
         self._t = t or I18n().t
         self.explorer_selection = explorer_selection
         self.checked_keys: set[str] = set()
+        self.explicit_selection = False
         self.unselectable_keys: set[str] = set()
         self._anchor: str | None = None
         self._range_base: set[str] | None = None
@@ -543,6 +544,7 @@ class SelectionTable(DataTable[Any]):
 
     def set_checks(self, keys: set[str]) -> None:
         self._range_base = None
+        self.explicit_selection = bool(keys)
         self._set_checks(keys)
 
     def restore_selection(self, *, select_initial: bool = False) -> None:
@@ -550,6 +552,7 @@ class SelectionTable(DataTable[Any]):
             return
         if select_initial and not self.checked_keys:
             self._select_current_row()
+            self.explicit_selection = False
         self.show_cursor = self._key_at(self.cursor_row) in self.checked_keys
 
     def _select_current_row(self) -> None:
@@ -583,6 +586,7 @@ class SelectionTable(DataTable[Any]):
         return str(rows[row].key.value) if 0 <= row < len(rows) else None
 
     def _check_range(self, key: str) -> None:
+        self.explicit_selection = True
         keys = self.visible_keys()
         if self._anchor not in keys:
             self._anchor = key

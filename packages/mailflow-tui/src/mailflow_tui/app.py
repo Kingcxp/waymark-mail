@@ -1252,11 +1252,21 @@ class MailPane(Vertical):
         self._smart_action_running = True
         self._mail_filter_generation += 1
         self._sync_smart_button()
+        table = self._mail_table()
+        if self._smart_scope:
+            scope, scope_name = self._smart_scope, self._smart_scope_name
+        elif table is not None and table.explicit_selection and table.checked_keys:
+            scope = {"record_ids": sorted(table.checked_keys)}
+            scope_name = self._service.t("ux.scope_selected")
+        else:
+            scope = {"mail_query": self._search_query(include_text=False).model_dump(mode="json")}
+            scope_name = self._service.t("ux.scope_current_filters")
+        self._smart_scope, self._smart_scope_name = {}, ""
         panel = SmartActionReviewModal(
             self._service,
             text,
-            scope=self._smart_scope,
-            scope_name=self._smart_scope_name,
+            scope=scope,
+            scope_name=scope_name,
             conversation=self._smart_history[-12:],
         )
         try:
@@ -1396,7 +1406,9 @@ class MailPane(Vertical):
                 )
                 if reordered or view.row_key != TableView.capture(table).row_key:
                     self._selected_id = view.restore(table)
-                table.restore_selection(select_initial=view.row_key is None)
+                table.restore_selection(
+                    select_initial=view.row_key is None or not table.explicit_selection
+                )
         finally:
             self._rendering = False
         selected = next((r for r in records if r.record_id == self._selected_id), None)
@@ -1418,6 +1430,24 @@ class MailPane(Vertical):
             sender,
         )
 
+    def _search_query(self, *, include_text: bool = True) -> MailQuery:
+        search = self.query_one_optional("#mail-search", PromptInput)
+        regex = self.query_one_optional("#mail-search-regex", SearchToggle)
+        case = self.query_one_optional("#mail-search-case", SearchToggle)
+        urgency = self._select_value("#mail-urgency-filter")
+        return self._query.model_copy(
+            update={
+                "text": search.value.strip() if search is not None and include_text else "",
+                "regex": bool(regex and regex.value) if include_text else False,
+                "case_sensitive": bool(case and case.value) if include_text else False,
+                "sort": "urgency" if self._select_value("#mail-sort") == "urgency" else "time",
+                "urgency": urgency if urgency not in {"all", "expired", ""} else "",
+                "expired": urgency == "expired",
+                "offset": 0,
+                "limit": min(500, self._page_limit),
+            }
+        )
+
     async def _refresh_mail_unlocked(self, *, reload: bool = True) -> None:
         if self._mail_table() is None:
             return
@@ -1437,21 +1467,15 @@ class MailPane(Vertical):
                 ]
             await self._render_smart_action_result(result)
             return
+        query = self._search_query()
+        matcher = build_search_matcher(
+            query.text, regex=query.regex, case_sensitive=query.case_sensitive
+        )
+        if matcher.error:
+            self._set_static("#mail-analysis-status", self._service.t("tui.invalid_regex"))
+            return
+        generation = self._mail_filter_generation
         if reload or self._mail_cache is None:
-            search_input = self.query_one_optional("#mail-search", PromptInput)
-            regex_toggle = self.query_one_optional("#mail-search-regex", SearchToggle)
-            query = self._query.model_copy(
-                update={
-                    "text": search_input.value.strip()
-                    if search_input is not None and not (regex_toggle and regex_toggle.value)
-                    else "",
-                    "urgency": self._select_value("#mail-urgency-filter")
-                    if self._select_value("#mail-urgency-filter") not in {"all", "expired"}
-                    else "",
-                    "limit": min(500, self._page_limit),
-                    "offset": 0,
-                }
-            )
             read_page = getattr(self._service, "query_mails", None)
             if read_page is not None:
                 page = await read_page(query)
@@ -1466,6 +1490,8 @@ class MailPane(Vertical):
                         )
                     )
                     rows.extend(page.records)
+                if generation != self._mail_filter_generation:
+                    return
                 self._mail_cache = rows
                 self._next_offset, self._page_total = page.next_offset, page.total
             else:
@@ -1480,34 +1506,18 @@ class MailPane(Vertical):
                 if selected is not None and query.matches(selected):
                     self._mail_cache.append(selected)
             self._expired_cache = None
-        records = [record for record in self._mail_cache or [] if self._query.matches(record)]
+        records = [record for record in self._mail_cache or [] if query.matches(record)]
         table = self._mail_table()
         if table is not None:
             available = {record.record_id for record in records}
-            if reload:
+            if reload and table.explicit_selection:
                 for ident in table.checked_keys - available:
                     if await self._service.get_mail(ident) is not None:
                         available.add(ident)
-            else:
+            elif not reload and table.explicit_selection:
                 available.update(table.checked_keys)
             table.retain_checks(available)
-        search = self.query_one_optional("#mail-search", PromptInput)
-        regex = self.query_one_optional("#mail-search-regex", SearchToggle)
-        case = self.query_one_optional("#mail-search-case", SearchToggle)
-        matcher = build_search_matcher(
-            search.value if search is not None else "",
-            regex=bool(regex.value) if regex is not None else False,
-            case_sensitive=bool(case.value) if case is not None else False,
-        )
-        if matcher.error:
-            self._set_static(
-                "#mail-analysis-status",
-                f"[$ctp-red]{self._service.t('tui.invalid_regex')}: {escape(self._service.t('errors.invalid_value'))}[/$ctp-red]",
-            )
-            return
         self._mail_matcher = matcher
-        if matcher.query:
-            records = [record for record in records if self._matches(record, matcher)]
         urgency_filter = self._select_value("#mail-urgency-filter")
         if urgency_filter == "expired":
             if self._expired_cache is None:
@@ -1517,9 +1527,7 @@ class MailPane(Vertical):
             records = [record for record in records if record.record_id in self._expired_cache]
         elif urgency_filter != "all":
             records = [r for r in records if r.effective_urgency.value == urgency_filter]
-        records = sorted(records, key=lambda r: r.mail.received_at, reverse=True)
-        if self._select_value("#mail-sort") == "urgency":
-            records.sort(key=lambda r: r.effective_urgency.rank, reverse=True)
+        records = query.ordered(records)
         self._records = records
         await self._render_records(records)
 
@@ -1709,7 +1717,8 @@ class MailPane(Vertical):
         if event.select.id in ("mail-urgency-filter", "mail-sort"):
             if event.select.id == "mail-urgency-filter":
                 self._expired_cache = None
-            await self.refresh_mail(reload=event.select.id == "mail-urgency-filter")
+            self._page_limit = 200
+            await self.refresh_mail()
         elif (
             event.select.id == "urgency-select"
             and bool(self._mail_targets())
@@ -2146,20 +2155,11 @@ class MailPane(Vertical):
                     self._page_limit += 200
                     # Continue beyond 500 records without downloading the whole mailbox.
                     page = await self._service.query_mails(
-                        self._query.model_copy(
-                            update={
-                                "offset": self._next_offset,
-                                "text": ""
-                                if self.query_one("#mail-search-regex", SearchToggle).value
-                                else self.query_one("#mail-search", PromptInput).value,
-                                "urgency": self._select_value("#mail-urgency-filter")
-                                if self._select_value("#mail-urgency-filter")
-                                not in {"all", "expired"}
-                                else "",
-                                "limit": 200,
-                            }
+                        self._search_query().model_copy(
+                            update={"offset": self._next_offset, "limit": 200}
                         )
                     )
+                    self._page_total = page.total
                     self._mail_cache = list(
                         {
                             r.record_id: r for r in [*(self._mail_cache or []), *page.records]
@@ -3186,7 +3186,26 @@ class ActionsPane(Vertical):
         self._smart_action_running = True
         self._actions_filter_generation += 1
         self._sync_smart_button()
-        panel = SmartActionReviewModal(self._service, text, conversation=self._smart_history[-12:])
+        table = self._actions_table()
+        if table is not None and table.explicit_selection and table.checked_keys:
+            scope: dict[str, Any] = {"action_ids": sorted(table.checked_keys)}
+            name = self._service.t("ux.scope_selected")
+        else:
+            scope = {
+                "action_filters": {
+                    "types": sorted(self._type_filters),
+                    "category": self._category_filter,
+                    "tag": self._tag_filter,
+                }
+            }
+            name = self._service.t("ux.scope_current_filters")
+        panel = SmartActionReviewModal(
+            self._service,
+            text,
+            scope=scope,
+            scope_name=name,
+            conversation=self._smart_history[-12:],
+        )
         try:
             result = await cast(Any, self).app.push_screen_wait(panel)
             if result is None:
@@ -6016,7 +6035,7 @@ class MailFlowApp(App[None]):
         tabs = self.query_one(TabbedContent)
         tabs.active = "tab-mail"
         pane = self.query_one(MailPane)
-        pane.select_mail(mail_id)
+        self.call_after_refresh(pane.select_mail, mail_id)
 
     def open_action(self, item_id: str) -> None:
         self.query_one(TabbedContent).active = "tab-actions"

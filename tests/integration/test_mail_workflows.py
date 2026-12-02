@@ -1608,3 +1608,48 @@ async def test_compose_dialog_preserves_input_and_requires_a_fresh_review(
             await pilot.pause()
             assert app.screen is screen
         assert screen.query_one("#compose-body", TextArea).text == "Edited draft"
+
+
+@pytest.mark.parametrize("remote", [False, True])
+async def test_assistant_filters_freeze_scope_without_expanding_empty_results(
+    service: MailFlowService, monkeypatch: pytest.MonkeyPatch, remote: bool
+) -> None:
+    from mailflow.domain import SmartActionResult
+    from mailflow.tools import ToolRegistry
+
+    first, second = make_record("selected"), make_record("outside")
+    second.mail.account_id = "another-account"
+    await service.storage.save_mail(first)
+    await service.storage.save_mail(second)
+    service.config.llms = [LLMConfig(llm_id="fake")]
+    captured: list[dict[str, Any]] = []
+
+    async def answer(*args: Any, **kwargs: Any) -> SmartActionResult:
+        captured.append(kwargs)
+        return SmartActionResult()
+
+    monkeypatch.setattr("mailflow.tools.run_agent", answer)
+    view: Any = service
+    if remote:
+        transport = httpx.ASGITransport(app=create_app(service))
+        mock_http_client(monkeypatch, httpx.MockTransport(transport.handle_async_request))
+        view = RemoteServiceAdapter(
+            RemoteClient("http://fake", "admin", "test-secret"),
+            json_value(service.snapshot()),
+            I18n(),
+        )
+    await view.smart_action("Find the messages", mail_query={"account_id": first.mail.account_id})
+    assert [r.record_id for r in captured[-1]["records"]] == ["selected"]
+    await view.smart_action("Find the messages", mail_query={"account_id": "missing"})
+    assert captured[-1]["records"] == []
+    await view.smart_action("Handle selected tasks", action_ids=[])
+    assert captured[-1]["records"] == [] and captured[-1]["action_ids"] == []
+    assert captured[-1]["read_only_mail"]
+    registry = ToolRegistry(service, records=[first], read_only_mail=True, allow_mail_delete=True)
+    for tool, values in [
+        ("delete_mail", {"record_ids": ["selected"]}),
+        ("update_mail", {"record_ids": ["selected"], "starred": True}),
+    ]:
+        _, pending = await registry.call(tool, values)
+        assert pending is None
+    assert await service.get_mail("selected") is not None

@@ -2348,6 +2348,10 @@
       "usage": "config import OLD.toml [--database auto|OLD.db] [CONFIRM]\nOmit CONFIRM to preview. Without --database, current mailbox data is kept.",
       "local_only": "Use Settings → Import old settings to upload a configuration, or run config import in the local command line.",
       "environment_missing": "Environment variable {name} is missing. Set it on this computer before importing or opening this configuration."
-    }
+    },
+    "ux.confirm_changes": "Confirm changes",
+    "ux.scope_current_filters": "Current account and filters",
+    "ux.scope_source_read_only": "The source mail is available for reference. Change the scope to modify it.",
+    "ux.change_scope": "Change scope and run again"
   }
 }

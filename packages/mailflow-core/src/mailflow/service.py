@@ -15,6 +15,7 @@ import contextlib
 import inspect
 import json
 import logging
+import re
 import secrets
 import tomllib
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
@@ -831,17 +832,25 @@ class MailFlowService:
 
     async def query_mails(self, query: MailQuery) -> MailPage:
         query = self.workflows.resolve_query(query)
+        try:
+            query.validate_text()
+        except re.error as exc:
+            raise translated_error(ValueError, self.t, "tui.invalid_regex") from exc
         query = query.model_copy(
             update={"limit": min(500, max(1, query.limit)), "offset": max(0, query.offset)}
         )
         search = getattr(self.storage, "query_mails", None)
-        if search is not None:
+        features = getattr(self.storage, "query_features", ())
+        extended = query.regex or query.case_sensitive or query.sort != "time"
+        if search is not None and not query.expired and (not extended or "extended" in features):
             page: MailPage = await search(query)
             entries = await self.runtime.action_store.read(records=page.records)
             page.records = self.runtime.action_store.mail_view(page.records, entries)
             return page
-        records = [r for r in await self.list_mails() if query.matches(r)]
-        records.sort(key=lambda r: (r.mail.received_at, r.record_id), reverse=True)
+        available = await self.list_expired_mails() if query.expired else await self.list_mails()
+        records = await asyncio.to_thread(
+            lambda: query.ordered([r for r in available if query.matches(r)])
+        )
         end = query.offset + query.limit
         return MailPage(
             records=records[query.offset : end],
@@ -2306,6 +2315,8 @@ Return every candidate in this batch."""
         conversation: list[dict[str, str]] | None = None,
         action_ids: list[str] | None = None,
         save_history: bool = True,
+        mail_query: dict[str, Any] | None = None,
+        action_filters: dict[str, Any] | None = None,
     ) -> SmartActionResult:
         """Carry out one free-form instruction by letting the model call tools.
 
@@ -2324,6 +2335,38 @@ Return every candidate in this batch."""
         if not self.config.llms:
             raise translated_error(RuntimeError, self.t, "smart.no_llm")
         scoped = None
+        read_only_mail = (
+            (action_ids is not None or action_filters is not None)
+            and record_ids is None
+            and not account_id
+            and mail_query is None
+        )
+        if mail_query is not None:
+            query = MailQuery.model_validate(mail_query).model_copy(
+                update={"offset": 0, "limit": 500}
+            )
+            matching: list[str] = []
+            while True:
+                page = await self.query_mails(query)
+                matching.extend(record.record_id for record in page.records)
+                if page.next_offset is None:
+                    break
+                query = query.model_copy(update={"offset": page.next_offset})
+            record_ids = [ident for ident in matching if record_ids is None or ident in record_ids]
+        if action_filters is not None:
+            items = await self.list_actions_all()
+            action_ids = [
+                item.item_id
+                for item in items
+                if not item.preview
+                and (action_ids is None or item.item_id in action_ids)
+                and (
+                    not action_filters.get("category")
+                    or item.category == action_filters["category"]
+                )
+                and (not action_filters.get("tag") or action_filters["tag"] in item.tags)
+                and (not action_filters.get("types") or item.action_type in action_filters["types"])
+            ]
         if record_ids is not None or account_id:
             selected = set(record_ids) if record_ids is not None else None
             scoped = [
@@ -2332,6 +2375,21 @@ Return every candidate in this batch."""
                 if (selected is None or r.record_id in selected)
                 and (not account_id or r.mail.account_id == account_id)
             ]
+            if action_ids is None:
+                allowed = {r.record_id for r in scoped}
+                action_ids = [
+                    item.item_id
+                    for item in await self.list_actions_all()
+                    if item.mail_id in allowed
+                ]
+        elif action_ids is not None:
+            # A task scope permits reading its source, without exposing unrelated mail.
+            source_ids = {
+                item.mail_id
+                for item in await self.list_actions_all()
+                if item.item_id in action_ids and item.mail_id
+            }
+            scoped = [r for r in await self.list_mails() if r.record_id in source_ids]
         result = await run_agent(
             self,
             self.router,
@@ -2340,6 +2398,7 @@ Return every candidate in this batch."""
             records=scoped,
             conversation=conversation,
             action_ids=action_ids,
+            read_only_mail=read_only_mail,
         )
         if result.pending:
             self._smart_plans = {

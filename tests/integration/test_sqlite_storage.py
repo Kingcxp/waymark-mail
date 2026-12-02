@@ -349,3 +349,31 @@ class TestSQLiteCustomActions:
         await second.initialize()
         assert await second.list_custom_actions() == [item]
         await second.close()
+
+
+async def test_query_searches_and_sorts_before_pagination(storage: SQLiteStorage) -> None:
+    now = utcnow()
+    for index in range(205):
+        record = make_record(str(index), urgency=Urgency.INFO)
+        record.mail.received_at = now - timedelta(minutes=index)
+        record.mail.subject = "ordinary" if index < 204 else "Needle Detail"
+        if index == 204:
+            record.manual_urgency = Urgency.URGENT
+        await storage.save_mail(record)
+    for query in (
+        MailQuery(text="needle"),
+        MailQuery(text="Need.*Detail", regex=True),
+        MailQuery(text="Needle", case_sensitive=True),
+    ):
+        page = await storage.query_mails(query)
+        assert page.total == 1
+        assert [r.record_id for r in page.records] == ["204"]
+    assert (await storage.query_mails(MailQuery(text="needle", case_sensitive=True))).total == 0
+    first = await storage.query_mails(MailQuery(sort="urgency", limit=200))
+    assert first.records[0].record_id == "204"
+    second = await storage.query_mails(MailQuery(sort="urgency", offset=first.next_offset or 0))
+    assert len({r.record_id for r in first.records + second.records}) == 205
+    import re
+
+    with pytest.raises(re.error):
+        await storage.query_mails(MailQuery(text="[", regex=True))
