@@ -620,7 +620,9 @@ async def test_search_scope_matches_smart_tools_and_deleted_actions_stay_hidden(
             entered.set()
             await release.wait()
             return SmartActionResult(
-                records=[target], final_text="## Result\n\n**Found** matching mail"
+                records=[target],
+                actions=[action],
+                final_text="## Result\n\n**Found** matching mail",
             )
 
         smart = AsyncMock(side_effect=execute_query)
@@ -676,6 +678,34 @@ async def test_search_scope_matches_smart_tools_and_deleted_actions_stay_hidden(
         )
         assert "Result" in rendered and "Found matching mail" in rendered
         assert "## Result" not in rendered and "**Found**" not in rendered
+        assert not panel.query_one("#smart-action-log").display
+        from mailflow_tui.pickers import PopupMenu
+
+        panel.query_one("#smart-action-objects", Button).press()
+        await until(pilot, lambda: bool(panel.query(PopupMenu)))
+        await pilot.press("enter")
+        await until(pilot, lambda: isinstance(app.screen, MailReader))
+        assert app.screen.record.record_id == "target"
+        assert "BodyNeedle" in app.screen.query_one("#reader-body", TextArea).text
+        app.screen.query_one("#reader-close", Button).press()
+        await until(pilot, lambda: app.screen is panel)
+        assert text(panel, "#smart-action-request") == "Find matching mail\nUse full text"
+        assert smart.await_count == 1
+        panel.query_one("#smart-action-objects", Button).press()
+        await until(pilot, lambda: bool(panel.query(PopupMenu)))
+        await pilot.press("home", "down", "enter")
+        await until(pilot, lambda: isinstance(app.screen, ActionModal))
+        detail = app.screen
+        assert "Dismiss me" in text(detail, "#action-detail-content")
+        await until(pilot, lambda: not detail.query_one("#action-source-mail", Button).disabled)
+        detail.query_one("#action-source-mail", Button).press()
+        await until(pilot, lambda: isinstance(app.screen, MailReader))
+        assert app.screen.record.record_id == "target"
+        app.screen.query_one("#reader-close", Button).press()
+        await until(pilot, lambda: app.screen is detail)
+        detail.query_one("#action-close", Button).press()
+        await until(pilot, lambda: app.screen is panel)
+        assert smart.await_count == 1
         panel.query_one("#smart-review-apply", Button).press()
         await settle(pilot)
         assert smart.await_args is not None

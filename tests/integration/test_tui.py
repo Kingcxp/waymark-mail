@@ -244,9 +244,20 @@ async def test_smart_action_keeps_cancellation_and_relevance_order(
                 panel.query_one("#smart-review-error", Static).render()
             )
             assert str(panel.query_one("#smart-review-error", Static).render()).strip()
+            monkeypatch.setattr(service, "smart_action", original)
+            panel.query_one("#smart-action-retry", Button).press()
+            await until(
+                pilot,
+                lambda: (
+                    panel.query_one("#smart-review-apply", Button).display
+                    and not panel.query_one("#smart-review-error").display
+                ),
+            )
+            assert "the student ID invitation" in str(
+                panel.query_one("#smart-action-request", Static).render()
+            )
             panel.query_one("#smart-review-apply", Button).press()
             await until(pilot, lambda: not smart_button.disabled)
-            monkeypatch.setattr(service, "smart_action", original)
             router.held = False
             router.started.clear()
             router.release.clear()
@@ -595,6 +606,14 @@ async def test_smart_action_deletes_only_after_confirmation(tmp_path: Path) -> N
             body = str(prompt.query_one("#smart-review-op-0", Static).render())
             assert "1" in body  # the real matched count, not the mailbox size
 
+            # Unchecking every mail must not offer an empty confirmation.
+            from textual.widgets import Checkbox
+
+            included = prompt.query_one("#smart-review-mail-0-0", Checkbox)
+            included.value = False
+            await until(pilot, lambda: prompt.query_one("#smart-review-apply", Button).disabled)
+            included.value = True
+            await until(pilot, lambda: not prompt.query_one("#smart-review-apply", Button).disabled)
             # nothing is removed while the dialog is open
             assert await service.count_mails() == 3
             # cancelling leaves the mailbox untouched

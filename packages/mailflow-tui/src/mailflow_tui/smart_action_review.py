@@ -147,10 +147,15 @@ class SmartActionReviewModal(ModalScreen[SmartActionResult | None]):
                 yield MailAnimation(id="smart-action-animation")
                 yield Static("", id="smart-action-log", markup=False)
                 yield Markdown("", id="smart-action-result")
-                yield Static("", id="smart-action-objects", markup=False)
+                yield Button("", id="smart-action-objects", variant="primary")
                 yield Vertical(id="smart-review-operations")
                 yield Static("", id="smart-review-error", markup=False)
             with Horizontal(id="smart-review-buttons"):
+                retry = Button(
+                    self._t("interface.retry"), id="smart-action-retry", variant="primary"
+                )
+                retry.display = False
+                yield retry
                 reject = Button(
                     self._t("tui.smart_action_reject"),
                     id="smart-review-cancel",
@@ -195,10 +200,21 @@ class SmartActionReviewModal(ModalScreen[SmartActionResult | None]):
         busy = self._state in {"running", "applying"}
         cancel.display = busy
         cancel.disabled = self._stopping
-        self.query_one("#smart-review-cancel", Button).display = self._state == "review"
+        has_changes = self._state == "review" and bool(self._operations)
+        self.query_one("#smart-review-cancel", Button).display = has_changes
         self.query_one("#smart-review-cancel", Button).disabled = self._stopping
         self.query_one("#smart-review-apply", Button).display = not busy
-        self.query_one("#smart-review-apply", Button).disabled = self._stopping
+        self.query_one("#smart-review-apply", Button).disabled = self._stopping or (
+            has_changes and not self._selected_operations()
+        )
+        retry = self.query_one("#smart-action-retry", Button)
+        retry.display = self._state == "failed" and not self._apply_started
+        retry.disabled = self._stopping
+        self.query_one("#smart-action-log").display = busy
+        objects = self.query_one("#smart-action-objects", Button)
+        count = len(self._result.records) + len(self._result.actions) if self._result else 0
+        objects.label = self._t("experience.assistant_view_results", count=count)
+        objects.disabled = busy or self._stopping
         self.query_one("#smart-review-apply", Button).label = self._t(
             "ux.confirm_changes"
             if self._state == "review" and self._operations
@@ -316,11 +332,8 @@ class SmartActionReviewModal(ModalScreen[SmartActionResult | None]):
         answer = self.query_one("#smart-action-result", Markdown)
         await answer.update("\n\n".join(lines))
         answer.display = bool(lines)
-        objects = self.query_one("#smart-action-objects", Static)
-        references = [record.mail.subject for record in result.records[:5]]
-        references.extend(item.summary for item in result.actions[:5])
-        objects.update("\n".join("• " + label for label in references))
-        objects.display = bool(references)
+        objects = self.query_one("#smart-action-objects", Button)
+        objects.display = bool(result.records or result.actions)
         area = self.query_one("#smart-review-operations", Vertical)
         area.display = False
         await area.remove_children()
@@ -361,11 +374,67 @@ class SmartActionReviewModal(ModalScreen[SmartActionResult | None]):
         area.display = bool(self._operations)
         self._state = "review"
         self._sync_controls()
-        self.query_one("#smart-review-cancel", Button).focus()
+        self.query_one(
+            "#smart-review-cancel" if self._operations else "#smart-review-apply", Button
+        ).focus()
         if self._operations:
             self.query_one("#smart-action-confirm-title").scroll_visible(animate=False)
         else:
             (answer if lines else objects).scroll_visible(animate=False)
+
+    def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
+        if self._state == "review":
+            self._sync_controls()
+
+    async def _open_result(self) -> None:
+        from mailflow_tui.app import ActionModal
+        from mailflow_tui.mail_workflows import MailReader
+
+        result = self._result
+        if result is None:
+            return
+        choices = [
+            (
+                f"{self._t('tui.tab_mail')} · {record.mail.subject} · {record.mail.account_id}",
+                "mail:" + record.record_id,
+            )
+            for record in result.records
+        ]
+        choices.extend(
+            (f"{self._t('tui.tab_actions')} · {item.summary}", "action:" + item.item_id)
+            for item in result.actions
+        )
+        button = self.query_one("#smart-action-objects", Button)
+        choice = await PopupMenu(choices, anchor=button).choose(self)
+        if choice is None:
+            return
+        button.disabled = True
+        try:
+            screen: ModalScreen[Any]
+            kind, identity = choice.split(":", 1)
+            if kind == "mail":
+                record = await self._service.get_mail(identity)
+                if record is None:
+                    raise ValueError(self._t("experience.record_missing"))
+                screen = MailReader(self._service, record)
+            else:
+                item = next(
+                    (
+                        action
+                        for action in await self._service.list_actions_all(preview_days=30)
+                        if action.item_id == identity
+                    ),
+                    None,
+                )
+                if item is None:
+                    raise ValueError(self._t("experience.record_missing"))
+                screen = ActionModal(self._service, item, read_only=True)
+            await cast(Any, self).app.push_screen_wait(screen)
+        except Exception as exc:
+            self._show_error(exc)
+        finally:
+            if self.is_mounted:
+                self._sync_controls()
 
     def _selected_operations(self) -> list[PendingOperation]:
         selected: list[PendingOperation] = []
@@ -488,6 +557,7 @@ class SmartActionReviewModal(ModalScreen[SmartActionResult | None]):
             ("smart-action-cancel", "tui.btn_cancel"),
             ("smart-change-scope", "ux.change_scope"),
             ("smart-review-apply", "tui.smart_action_finish"),
+            ("smart-action-retry", "interface.retry"),
         ):
             self.query_one(f"#{ident}", Button).label = self._t(key)
         for index, operation in enumerate(self._operations):
@@ -506,7 +576,15 @@ class SmartActionReviewModal(ModalScreen[SmartActionResult | None]):
     async def on_button_pressed(self, event: Button.Pressed) -> None:
         event.stop()
         ident = event.button.id or ""
-        if ident == "smart-change-scope":
+        if ident == "smart-action-objects":
+            self.run_worker(
+                self._open_result(), group="smart-result", exclusive=True, exit_on_error=False
+            )
+        elif ident == "smart-action-retry" and self._state == "failed":
+            self.run_worker(
+                self._restart(), group="smart-scope", exclusive=True, exit_on_error=False
+            )
+        elif ident == "smart-change-scope":
             self.run_worker(
                 self._change_scope(), group="smart-scope", exclusive=True, exit_on_error=False
             )
@@ -520,6 +598,8 @@ class SmartActionReviewModal(ModalScreen[SmartActionResult | None]):
                 self._finish(self._result)
                 return
             selected = self._selected_operations()
+            if not selected:
+                return
             self._show_error(None)
             self._state = "applying"
             self._sync_controls()
@@ -549,7 +629,11 @@ class SmartActionReviewModal(ModalScreen[SmartActionResult | None]):
             ],
             anchor=self.query_one("#smart-change-scope", Button),
         ).choose(self)
-        if choice is None or self._apply_started or self._stopping:
+        if choice is not None:
+            await self._restart(choice)
+
+    async def _restart(self, scope_choice: str | None = None) -> None:
+        if self._apply_started or self._stopping:
             return
         self._stopping = True
         self._sync_controls()
@@ -559,14 +643,22 @@ class SmartActionReviewModal(ModalScreen[SmartActionResult | None]):
                 with contextlib.suppress(asyncio.CancelledError):
                     await self._operation_task
             await self._discard_plan()
-            self._scope = deepcopy(self._original_scope) if choice == "original" else {}
-            self._scope_name = (
-                self._original_scope_name if choice == "original" else self._t("assistant.all")
-            )
-            self._conversation.clear()
+            if scope_choice is not None:
+                self._scope = deepcopy(self._original_scope) if scope_choice == "original" else {}
+                self._scope_name = (
+                    self._original_scope_name
+                    if scope_choice == "original"
+                    else self._t("assistant.all")
+                )
+                self._conversation.clear()
             self._result = None
             self._operations.clear()
             self._log_entries.clear()
+            self._activity_scene = "thinking"
+            self._activity_key = "assistant.working"
+            self._activity_params = {}
+            self._show_error(None)
+            self._render_log()
             self.query_one("#smart-action-scope", Static).update(self._scope_text())
             for ident in (
                 "smart-action-result",
@@ -579,6 +671,7 @@ class SmartActionReviewModal(ModalScreen[SmartActionResult | None]):
         except Exception as exc:
             self._state = "failed"
             self._show_error(exc)
+            return
         finally:
             self._stopping = False
             self._sync_controls()

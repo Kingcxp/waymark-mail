@@ -2131,7 +2131,8 @@
       "notification_test_body": "Waymark Mail 测试消息：此渠道可以正常投递消息。",
       "notification_test_sent": "测试消息已发送。",
       "source_account_missing": "此账户已不存在，请刷新后选择其他账户。",
-      "compose_choose_account": "请先选择发件账户。"
+      "compose_choose_account": "请先选择发件账户。",
+      "assistant_view_results": "查看结果（{count}）"
     },
     "notifications": {
       "usage": "notifications <status|instant|important|tasks|quiet on/off [22:00 08:00]|check>"

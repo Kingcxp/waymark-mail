@@ -930,10 +930,14 @@ class ReplyModal(ModalScreen[Any]):
 class ActionModal(ModalScreen[Any]):
     BINDINGS: ClassVar[list[Any]] = []
 
-    def __init__(self, service: MailFlowService, item: ActionItem) -> None:
+    def __init__(
+        self, service: MailFlowService, item: ActionItem, *, read_only: bool = False
+    ) -> None:
         super().__init__()
         self._service = service
         self._item = item
+        self._read_only = read_only
+        self._source_record: MailRecord | None = None
         self._bindings.bind("escape", "dismiss", self._service.t("tui.btn_close"))
 
     def compose(self) -> ComposeResult:
@@ -951,7 +955,8 @@ class ActionModal(ModalScreen[Any]):
                 variant="primary",
                 disabled=True,
             )
-            yield Button(self._service.t("tui.btn_edit"), id="action-edit", variant="primary")
+            if not self._read_only:
+                yield Button(self._service.t("tui.btn_edit"), id="action-edit", variant="primary")
             yield Button(self._service.t("tui.btn_close"), id="action-close", variant="default")
 
     def on_mount(self) -> None:
@@ -974,6 +979,7 @@ class ActionModal(ModalScreen[Any]):
         if record is None:
             node.update(f"[$mf-muted]{self._service.t('tui.action_mail_missing')}[/$mf-muted]")
             return
+        self._source_record = record
         mail = record.mail
         self.query_one("#action-source-mail", Button).disabled = False
         self.query_one("#action-detail-content", Static).update(
@@ -1036,9 +1042,12 @@ class ActionModal(ModalScreen[Any]):
     async def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "action-source-mail" and self._item.mail_id:
             app = cast(MailFlowApp, cast(Any, self).app)
-            self.dismiss(None)
-            app.call_after_refresh(app.open_mail, self._item.mail_id)
-        elif event.button.id == "action-edit":
+            if self._read_only and self._source_record is not None:
+                app.push_screen(MailReader(self._service, self._source_record))
+            else:
+                self.dismiss(None)
+                app.call_after_refresh(app.open_mail, self._item.mail_id)
+        elif event.button.id == "action-edit" and not self._read_only:
             self._open_editor()
         elif event.button.id == "action-close":
             self.dismiss(None)
