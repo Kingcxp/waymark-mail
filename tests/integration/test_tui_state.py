@@ -266,7 +266,11 @@ async def test_stored_html_is_readable_in_mail_reader_and_related_task(host: Any
         mail_table = app.query_one("#mail-table", SelectionTable)
         await until(
             pilot,
-            lambda: cursor(mail_table) == "html" and mail_table.checked_keys == {"html"},
+            lambda: (
+                cursor(mail_table) == "html"
+                and mail_table.checked_keys == {"html"}
+                and app.focused is mail_table
+            ),
         )
         assert app.focused is mail_table
         tabs = app.query_one(TabbedContent)

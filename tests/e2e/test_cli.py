@@ -525,17 +525,19 @@ def test_clean_commands_do_not_receive_mail_again_or_break_first_launch(
     before = (checkout / "configs/example.toml").read_bytes()
 
     async def read_screen() -> None:
+        from mailflow.i18n import I18n
         from mailflow_tui.session_terminal import read_frame, send_frame
         from mailflow_tui.sessions import connect, find_instance
 
         info = await find_instance("clean-start")
+        help_title = I18n(info.language).t("tui.help_shortcuts")
         reader, writer, _ = await connect(info, "attach")
         try:
             send_frame(writer, {"event": "Resize", "size": [80, 24]})
             send_frame(writer, {"event": "Key", "key": "f1", "character": None})
             output = ""
             async with asyncio.timeout(8):
-                while "Keyboard help" not in output:
+                while help_title not in output:
                     output += str((await read_frame(reader)).get("data", ""))
         finally:
             writer.close()

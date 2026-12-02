@@ -118,8 +118,12 @@ async def test_log_burst_retains_recent_lines_filters_and_exports(tmp_path: Path
             await until(pilot, lambda: "concurrent-marker-119" in log_text(app))
             assert log_text(app).count("concurrent-marker-") == 120
             log_view = app.query_one("#log-view", RichLog)
-            log_view.scroll_home(animate=False, immediate=True)
             await pilot.pause()
+            await until(
+                pilot, lambda: log_view.max_scroll_y > 0 and log_view.is_vertical_scroll_end
+            )
+            log_view.scroll_home(animate=False, immediate=True)
+            await until(pilot, lambda: not log_view.is_vertical_scroll_end)
             log_queue.put("10:01|INFO|mailflow.runtime|concurrent-marker-new")
             await until(pilot, lambda: "concurrent-marker-new" in log_text(app))
             assert not log_view.is_vertical_scroll_end
