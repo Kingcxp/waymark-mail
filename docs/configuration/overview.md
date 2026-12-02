@@ -34,13 +34,23 @@ reference for secrets. An unset referenced variable fails loading; embedded
 | Save a form | Save or Ctrl+S; Enter does not submit multi-field forms |
 | Edit settings | Save individual options or use Ctrl+S to save the section; search also finds advanced settings |
 | Change colors | Settings → General → Color scheme; save to apply immediately without reconnecting accounts or bots |
-| Read mail | Select a row to read the message in the detail pane |
+| Read mail | Select a row for the detail pane; below 110 columns, click or press Enter to open the full message |
 | Send mail | Prepare displays recipients, body and attachments together; Edit returns to the draft, and changes invalidate the old confirmation |
 | Ask the assistant | Enter a request beside the mail or task list and choose Smart action; Cancel stops the task, and changes require confirmation |
-| Read logs | Combine source, level and keyword filters; scroll up to read older entries without following new ones; export defaults to the current filter |
+| Read logs | Combine source, level and keyword filters; scroll up to pause following, then use Jump to latest; export defaults to the current filter |
 | Select values or files | Use Browse beside dates, times, timezones and paths; custom text remains editable |
 
 Press F1 for keyboard and selection help. Hovering does not open help overlays.
+
+Search and sorting cover stored mail before pagination. The assistant shows the
+scope it will use: selected messages or the current filters. Changing the scope
+cancels the previous request and discards its unconfirmed changes. Completing a
+query does not by itself confirm a modification.
+
+On narrow terminals, use More for reply, attachments, trash and other mail actions.
+Closing an edited message offers Save, Discard changes or Continue editing. Batch
+attachment downloads rename duplicate filenames by default; you can choose Skip
+or Overwrite for the whole batch. Failed and skipped downloads stay selected.
 
 On first launch, choose VS Code Dark, VS Code Light, terminal-adaptive colors or
 the current theme. Settings offers more built-in themes, including all four
@@ -55,7 +65,8 @@ on the server.
 The account form generates an internal ID and offers mailbox presets as a menu.
 The account name and login name remain visible with the other basic fields;
 expand advanced settings for custom servers. Existing IDs remain unchanged when
-editing.
+editing. For a new account, a recognized email domain suggests a preset without
+replacing server fields you have edited. Choosing a preset yourself takes priority.
 
 Keep `account_id` stable: it is part of mail identity. An IMAP account can use a
 preset (`qq`, `163`, `gmail`, `outlook`) or explicit server settings. Receiving
@@ -98,8 +109,10 @@ range; connection errors are never treated as deleted mail.
 Source state synchronization is separately enabled with `state_sync = true`.
 The account must declare the needed capabilities. Read/star/archive changes can
 synchronize both ways; source trash/restore requires explicit confirmation.
-Folder detection can be overridden with `archive_folder`, `trash_folder` and
-`sent_folder`. Unknown results stay pending for verification rather than being
+After folder detection, Browse offers the locations reported by the source;
+manual paths remain editable. Folder detection can be overridden with
+`archive_folder`, `trash_folder` and `sent_folder`. Unknown results stay pending
+for verification rather than being
 blindly repeated. Local permanent deletion never purges the source mailbox.
 
 ## Models, analysis and language
@@ -183,9 +196,15 @@ one conversation does not affect other viewers. Notifications are buffered even
 when the tab is closed; enable the console channel explicitly to receive them.
 Console delivery has no default two-second delay; external bots retain theirs.
 
+Conversation actions → Search searches all retained messages, including those
+outside the loaded page. Filter by keyword, local date or message type, then quote
+a result without losing your draft. It does not search conversations from a
+previous service run or another user's session.
+
 ### Tasks and recurring plans
 
-Tasks may have no deadline. Overdue unfinished tasks remain available. Completing
+Tasks may have no deadline. Overdue tasks fade in the list and are removed after
+three days under the existing cleanup rule. Completing
 a task permanently removes that occurrence; it cannot be reopened from a
 completed-history view. Daily/weekly/monthly plans keep generating future
 occurrences unless paused or ended. Future terminal previews are not reminders.
@@ -194,6 +213,12 @@ off, deleted tasks and completed tasks do not send reminders.
 The terminal previews the next 30 days. Monthly plans use month-end when their
 chosen day is absent. Resuming a plan creates only the current occurrence rather
 than every missed one, while existing unfinished occurrences remain available.
+
+In the task editor, Preview reminders shows up to three upcoming delivery times,
+the time zone and eligible channels. It respects snooze, sent reminders and quiet
+hours, and explains when a task cannot send reminders. These times are estimates:
+the service must be running and the channel must still be available. Editing the
+schedule clears the previous preview.
 
 ### Notification settings
 
@@ -212,6 +237,13 @@ switches must permit delivery. Hourly summaries need global and channel opt-in.
 Quiet hours are off by default, with 22:00–08:00 prefilled. Deferred content is
 rechecked and combined after quiet hours; deferral is not a successful delivery.
 Successful destinations are not sent the same failed delivery again.
+
+The notification page distinguishes an enabled switch from a usable channel.
+Missing plugins, recipients and unsupported reminder types have separate reasons.
+Connection checks do not send messages. More → Send test message asks before
+sending to the selected channel's recipients and reports each result separately.
+Remote terminals can view channel settings and failures; connection editing stays
+on the server.
 
 The default reminder scan is every 60 seconds, with an early reminder two days
 before at 08:00 and a due-day window. Missed historic windows are not replayed as
@@ -444,7 +476,8 @@ console 默认不等待两秒，其他机器人仍沿用原有发送间隔。
 
 #### 待办和周期计划
 
-待办允许没有截止时间，逾期后仍保留。完成会永久删除当期，不提供完成历史或重新打开；
+待办允许没有截止时间。逾期事项在列表中逐渐变淡，超过三天按现有规则清理。
+完成会永久删除当期，不提供完成历史或重新打开；
 周期计划继续运行，暂停和结束计划是独立操作。未来预览不进入提醒。
 推迟期间不发送提醒；已关闭提醒、删除或完成的事项不再提醒。
 终端默认预览未来 30 天；月份没有指定日期时按月底处理。
@@ -521,3 +554,22 @@ console 默认不等待两秒，其他机器人仍沿用原有发送间隔。
 
 `doctor` 提供本地配置和注册信息，不是真实连接测试。完整参数以 `waymark --help`
 和共享 `help` 输出为准，反馈问题前请脱敏。
+
+### 日常操作补充
+
+| 操作 | 使用方式 |
+| --- | --- |
+| 搜索与智能操作 | 普通搜索先检索全部本地邮件再分页。智能操作显示并固定所选邮件或当前筛选范围；更换范围会取消旧请求和未确认的修改。 |
+| 小窗口阅读与回复 | 窗口不足 110 列时，点击邮件或按 Enter 打开详情；回复、附件和回收站可从“更多”进入。关闭已编辑的草稿时可保存、放弃修改或继续编辑。 |
+| 下载附件 | 批量下载默认给同名文件改名，也可统一选择跳过或覆盖。失败和跳过的项目保留选中，便于重试。 |
+| 提醒预览 | 在待办编辑窗口查看接下来最多三次提醒、时区和渠道。预览遵守推迟、已发送记录及免打扰设置；修改时间后需重新预览。 |
+| 控制台记录 | 从对话操作菜单搜索本次服务保留的全部消息，可按关键词、日期和消息类型筛选，引用结果不会清空正在输入的草稿。停止服务后记录仍按原规则清空。 |
+| 通知检查 | 已开启不代表可投递，页面会说明缺少的插件、目标或能力。连接检测不发消息；“发送测试消息”单独确认并逐个报告结果。远程模式可以查看渠道状态和投递失败记录。 |
+| 原邮箱同步 | 检测后可选择邮件源报告的文件夹，也可手动填写。待核对操作显示账户和邮件主题；网络错误不会被当作邮件删除。 |
+| 安装插件 | 显示查找来源、安装依赖和注册阶段。取消会停止本次安装，已安装的内容会保留；可核对状态后重试。 |
+| 日志 | 上翻后暂停跟随，点击“回到最新”继续查看新日志。导出默认采用当前筛选。 |
+| 后台实例 | 列表显示启动时间、版本和代码版本。更新仓库不等于更新运行中的实例，旧实例会提示手动保存工作后重启。 |
+
+新建默认配置时会参考系统语言和可识别的时区，已有配置不受影响。
+首次主题选择页也可展开“语言和时区”确认设置；无法识别系统时区时请手动选择。
+备份和导入窗口显示读取、预览及保存阶段，恢复前仍需确认预览，并保留失败回滚。

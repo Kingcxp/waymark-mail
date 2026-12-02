@@ -197,6 +197,7 @@ class MailMenu(PopupMenu):
         targets = {"read", "unread", "star", "unstar", "archive", "unarchive", "priority"}
         single = {
             "thread",
+            "reply",
             "reply_all",
             "forward",
             "full_mail",
@@ -208,6 +209,7 @@ class MailMenu(PopupMenu):
             "saved_filters",
             "compose",
             "thread",
+            "reply",
             "reply_all",
             "forward",
             "attachment_library",
@@ -229,6 +231,7 @@ class MailMenu(PopupMenu):
             "source_sync",
             "compose",
             "thread",
+            "reply",
             "reply_all",
             "forward",
             "sync_mail",
@@ -260,7 +263,7 @@ class MailMenu(PopupMenu):
                 "tui.urgency_label"
                 if key == "priority"
                 else "tui.btn_" + key
-                if key in {"ask_correct", "reparse_failed", "reparse_all", "profile"}
+                if key in {"reply", "ask_correct", "reparse_failed", "reparse_all", "profile"}
                 else "experience.history"
                 if key == "assistant_history"
                 else ("experience." if key in experience else "ux.") + key
@@ -1295,6 +1298,7 @@ class ConfigImportScreen(WorkflowScreen):
                     return
                 database = await asyncio.to_thread(read_database, database_path)
                 values["database"] = base64.b64encode(database).decode("ascii")
+            self.status(self.t("interface.import_previewing"))
             preview = await self.service.workspace_call("config_import_preview", values)
             summary = self.t(
                 "migration.preview",
@@ -1416,6 +1420,7 @@ class DataManagementScreen(WorkflowScreen):
                     return
                 self.status(self.t("ux.backup_running"))
                 exported = await self.service.workspace_call("backup_export")
+                self.status(self.t("interface.backup_writing"))
                 await asyncio.to_thread(
                     save_attachment,
                     await asyncio.to_thread(lambda: Path(path).expanduser()),
@@ -1424,9 +1429,11 @@ class DataManagementScreen(WorkflowScreen):
                 saved = path
                 self.status(self.t("ux.backup_saved", path=saved))
             else:
+                self.status(self.t("interface.backup_reading"))
                 payload = base64.b64encode(
                     await asyncio.to_thread(lambda: Path(path).expanduser().read_bytes())
                 ).decode("ascii")
+                self.status(self.t("interface.backup_inspecting"))
                 preview = await self.service.workspace_call("backup_preview", {"data": payload})
                 summary = self.t(
                     "experience.backup_preview",

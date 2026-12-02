@@ -3384,6 +3384,9 @@ Return every candidate in this batch."""
         if PluginMarket.is_installed(plugin.id, package=plugin.package):
             return self.t("plugin.already_installed", plugin_id=plugin.id), True
         try:
+            await self.events.emit(
+                "plugin.install.progress", plugin_id=plugin.id, stage="installing"
+            )
             output = await self.market.install(plugin)
         except Exception as exc:
             raise translated_error(
@@ -3391,6 +3394,7 @@ Return every candidate in this batch."""
             ) from exc
         if str(output or "").strip() == f"{plugin.id} is already installed":
             return self.t("plugin.already_installed", plugin_id=plugin.id), True
+        await self.events.emit("plugin.install.progress", plugin_id=plugin.id, stage="registering")
         await self.record_plugin_source(plugin.id, source)
         await self.storage.set_preference(f"plugin.package.{plugin.id}", plugin.package)
         self.plugin_manager.discover(self.config)
@@ -3403,6 +3407,9 @@ Return every candidate in this batch."""
         """Look up and install one remote plugin, recording source on success."""
 
         try:
+            await self.events.emit(
+                "plugin.install.progress", plugin_id=plugin_id, stage="resolving"
+            )
             found = await asyncio.to_thread(self.market.find, plugin_id)
         except Exception as exc:
             raise translated_error(

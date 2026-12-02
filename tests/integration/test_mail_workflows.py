@@ -1305,6 +1305,7 @@ async def test_assistant_history_is_private_searchable_and_can_be_disabled(
 async def test_source_sync_protects_pending_edits_and_does_not_replay_unknown_delete(
     service: MailFlowService,
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from mailflow.config import MailAccountConfig
     from mailflow.domain import SourceCapabilities, SourceMailState
@@ -1328,7 +1329,12 @@ async def test_source_sync_protects_pending_edits_and_does_not_replay_unknown_de
 
         async def source_capabilities(self) -> SourceCapabilities:
             return SourceCapabilities(
-                is_read=True, starred=True, archived=True, trash=True, restore=True
+                is_read=True,
+                starred=True,
+                archived=True,
+                trash=True,
+                restore=True,
+                folders={"archive": "Archive", "trash": "Trash", "sent": "Sent"},
             )
 
         async def read_source_state(self, mails: Any) -> list[SourceMailState]:
@@ -1356,7 +1362,9 @@ async def test_source_sync_protects_pending_edits_and_does_not_replay_unknown_de
     source = Source()
     service.sources[record.mail.account_id] = source
     service.config.accounts = [
-        MailAccountConfig(account_id=record.mail.account_id, provider="fake")
+        MailAccountConfig(
+            account_id=record.mail.account_id, provider="fake", options={"custom": "keep"}
+        )
     ]
     await service.source_sync.refresh()
     assert source.calls == 0
@@ -1402,18 +1410,25 @@ async def test_source_sync_protects_pending_edits_and_does_not_replay_unknown_de
     from textual.widgets import Checkbox
 
     service.config_path = tmp_path / "config.toml"
+    transport = httpx.ASGITransport(app=create_app(service))
+    mock_http_client(monkeypatch, transport)
+    remote = RemoteServiceAdapter(
+        RemoteClient("http://fake", "admin", "test-secret"), json_value(service.snapshot()), I18n()
+    )
     app: App[None] = App()
     async with app.run_test(size=(80, 24)) as pilot:
-        screen = SourceSyncScreen(service)
+        screen = SourceSyncScreen(cast(Any, remote))
         app.push_screen(screen)
         await pilot.pause()
         assert screen.query_one("#source-save", Button).disabled
         screen.query_one("#source-account", Select).value = record.mail.account_id
         await until(pilot, lambda: not screen.query_one("#source-save", Button).disabled)
         screen.query_one("#source-enabled", Checkbox).value = False
+        screen.query_one("#source-archive", Input).value = "Saved"
         screen.query_one("#source-save", Button).press()
         await until(pilot, lambda: not service.config.accounts[0].state_sync and not screen.busy)
         assert source.calls == calls
+        assert service.config.accounts[0].options == {"custom": "keep", "archive_folder": "Saved"}
 
 
 async def test_saved_filters_roll_forward_and_threads_ignore_subject_collisions(

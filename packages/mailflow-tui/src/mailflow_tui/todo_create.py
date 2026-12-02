@@ -33,6 +33,7 @@ class TodoCreateModal(ModalScreen[bool]):
         self._item: ActionItem | None = None
         self._saving = False
         self._loading = False
+        self._preview_generation = 0
         self._reminder_offset_options: set[int] = {15, 30, 60, 120, 1440}
         self._plan_template_offsets: list[int] | None = None
         self._plan_template_reminder_enabled = True
@@ -193,6 +194,7 @@ class TodoCreateModal(ModalScreen[bool]):
 
     async def _preview_reminders(self) -> None:
         output = self.query_one("#todo-reminder-preview", Static)
+        generation = self._preview_generation
         try:
             zone = ZoneInfo(self._service.config.general.timezone)
             item = (
@@ -234,6 +236,8 @@ class TodoCreateModal(ModalScreen[bool]):
                     else None,
                 },
             )
+            if generation != self._preview_generation or not self.is_mounted:
+                return
             lines = [self._t("interface.timezone", zone=data["timezone"])]
             lines.extend(
                 datetime.fromisoformat(value).strftime("%Y-%m-%d %H:%M") for value in data["times"]
@@ -249,7 +253,8 @@ class TodoCreateModal(ModalScreen[bool]):
         except ValueError:
             output.update(self._t("tui.todo_invalid_due"))
         except Exception as exc:
-            output.update(error_detail(self._service, exc))
+            if generation == self._preview_generation and self.is_mounted:
+                output.update(error_detail(self._service, exc))
 
     async def on_mount(self) -> None:
         self.query_one("#todo-summary", Input).focus()  # pyright: ignore[reportUnknownMemberType]
@@ -301,9 +306,13 @@ class TodoCreateModal(ModalScreen[bool]):
             self.query_one(f"#todo-{key}-label").display = visible
 
     def _clear_reminder_preview(self) -> None:
+        self._preview_generation += 1
         preview = self.query_one_optional("#todo-reminder-preview", Static)
         if preview is not None:
             preview.update("")
+
+    def on_selection_list_selected_changed(self, event: SelectionList.SelectedChanged[int]) -> None:
+        self._clear_reminder_preview()
 
     def on_select_changed(self, event: Select.Changed) -> None:
         self._clear_reminder_preview()

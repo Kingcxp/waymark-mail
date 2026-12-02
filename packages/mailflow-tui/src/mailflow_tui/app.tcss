@@ -1671,7 +1671,7 @@ UserProfileModal {
     width: 1fr;
 }
 
-#logs-export {
+#logs-export, #logs-follow {
     min-width: 10;
     height: 3;
 }

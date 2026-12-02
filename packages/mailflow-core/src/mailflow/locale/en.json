@@ -1867,7 +1867,11 @@
       "auth_failed": "The local instance credential is no longer valid. Use waymark tui list to check the instance.",
       "terminal_required": "Attach requires an interactive terminal. To start without one, use waymark tui --background.",
       "remote_options": "--background and --name apply to local instances. Use --remote to connect to a remote service.",
-      "stop_timeout": "The instance is still stopping. Use waymark tui list to check its state."
+      "stop_timeout": "The instance is still stopping. Use waymark tui list to check its state.",
+      "header_version": "Version",
+      "header_started": "Started (UTC)",
+      "old_version": "older code",
+      "old_runtime": "This instance is still running the code from before the update. Save current work, then stop and start it to use the updated code."
     },
     "delivery": {
       "configuration": "Delivery settings are incomplete. Check credentials and recipients.",
@@ -2121,7 +2125,12 @@
       "channel_no_targets": "No recipient or subscription is configured. Add a recipient or subscribe in the chat.",
       "channel_unsupported": "This channel does not support this notification type.",
       "delivery_unverified": "Configured; delivery has not been tested.",
-      "remote_notifications_readonly": "Showing server notification settings. Edit connections on the server."
+      "remote_notifications_readonly": "Showing server notification settings. Edit connections on the server.",
+      "notification_test": "Send test message",
+      "notification_test_confirm": "Send one test message to the configured recipients of {name}? This does not change subscriptions or reminder receipts.",
+      "notification_test_body": "Waymark Mail test message. This channel can deliver messages.",
+      "notification_test_sent": "Test message sent.",
+      "source_account_missing": "The account is no longer available. Refresh and choose another account."
     },
     "notifications": {
       "usage": "notifications <status|instant|important|tasks|quiet on/off [22:00 08:00]|check>"
@@ -2230,7 +2239,20 @@
       "collision_rename": "Keep both (rename)",
       "collision_skip": "Skip existing files",
       "collision_overwrite": "Replace existing files",
-      "download_progress": "Downloading {current}/{total}: {filename}"
+      "download_progress": "Downloading {current}/{total}: {filename}",
+      "logs_following": "Following latest",
+      "logs_jump_latest": "Jump to latest",
+      "backup_writing": "Backup collected. Saving the file…",
+      "backup_reading": "Reading the selected backup…",
+      "backup_inspecting": "Checking backup contents for the restore preview…",
+      "import_previewing": "Files loaded. Checking versions and import contents…",
+      "welcome_locale": "Language and time zone",
+      "welcome_locale_hint": "Check the time zone used for mail dates and reminders. You can change it later in Settings.",
+      "invalid_timezone": "Choose a valid time zone from the list.",
+      "install_resolving": "Looking up the plugin source…",
+      "install_installing": "Installing the plugin and its dependencies…",
+      "install_registering": "Installation finished. Registering the plugin…",
+      "install_cancelled": "Installation stopped. Packages already installed are kept. You can retry or close this window."
     },
     "make": {
       "title": "Waymark Mail development commands",

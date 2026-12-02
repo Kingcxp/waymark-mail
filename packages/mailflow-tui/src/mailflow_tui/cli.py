@@ -83,12 +83,13 @@ def list_sessions(
     json_output: bool = typer.Option(False, "--json", help="Print instance information as JSON"),
 ) -> None:
     """List this user's running TUI instances without starting a service."""
-    from mailflow_tui.sessions import list_instances
+    from mailflow_tui.sessions import installed_revision, list_instances, outdated_instance
 
     def show() -> None:
         config = load_config(ctx.obj) if ctx.obj and Path(ctx.obj).exists() else MailFlowConfig()
         t = I18n(config.general.language).t
         items = asyncio.run(list_instances())
+        current_revision = installed_revision()
         if json_output:
             console.print_json(
                 json.dumps(
@@ -101,6 +102,9 @@ def list_sessions(
                             "config": info.config,
                             "cwd": info.cwd,
                             "created_at": info.created_at,
+                            "version": info.version,
+                            "revision": info.revision,
+                            "outdated": outdated_instance(info, current_revision),
                         }
                         for info, state in items
                     ]
@@ -111,11 +115,21 @@ def list_sessions(
             console.print(t("sessions.empty"), markup=False)
             return
         table = Table()
-        for key in ("name", "state", "pid", "config"):
+        for key in ("name", "state", "version", "started", "pid", "config"):
             table.add_column(t("sessions.header_" + key))
         for info, state in items:
             table.add_row(
-                info.name, t("sessions.state_" + state), str(info.pid), info.config or "—"
+                info.name,
+                t("sessions.state_" + state)
+                + (
+                    " · " + t("sessions.old_version")
+                    if outdated_instance(info, current_revision)
+                    else ""
+                ),
+                (info.version or "—") + (" (" + info.revision[:8] + ")" if info.revision else ""),
+                info.created_at,
+                str(info.pid),
+                info.config or "—",
             )
         console.print(table)
 

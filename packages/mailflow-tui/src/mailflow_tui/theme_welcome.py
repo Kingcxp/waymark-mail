@@ -12,7 +12,10 @@ from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.dom import DOMNode
 from textual.screen import Screen
-from textual.widgets import Button, Static
+from textual.widgets import Button, Collapsible, Select, Static
+
+from mailflow_tui.pickers import AssistedInput
+from mailflow_tui.widgets import ContentDialog, Input, SafeSelect
 
 VSCODE_DARK_THEME = "vscode-dark-modern"
 VSCODE_LIGHT_THEME = "vscode-light-modern"
@@ -82,6 +85,7 @@ class ThemeWelcomeScreen(Screen[str | None]):
         height: 3;
         margin: 0;
     }
+    #theme-welcome > .dialog-footer { height: 3; padding: 0; }
     #theme-current {
         width: 100%;
         margin-top: 0;
@@ -94,11 +98,14 @@ class ThemeWelcomeScreen(Screen[str | None]):
         *,
         current_theme: str,
         on_preview: Callable[[str | None], None],
+        service: Any = None,
+        on_settings: Callable[[dict[str, str]], None] | None = None,
     ) -> None:
         super().__init__()
         self._t = t
         self._current_theme = current_theme
         self._on_preview = on_preview
+        self._service, self._on_settings = service, on_settings
 
     def compose(self) -> ComposeResult:
         dark_preview = Text()
@@ -116,7 +123,7 @@ class ThemeWelcomeScreen(Screen[str | None]):
         auto_preview.append("◑ ", style=light_palette["blue"])
         auto_preview.append("◒", style=light_palette["green"])
 
-        with Vertical(id="theme-welcome"):
+        with ContentDialog(id="theme-welcome"):
             yield Static(self._t("tui.theme_welcome_title"), id="theme-welcome-title")
             yield Static(self._t("tui.theme_welcome_description"), id="theme-welcome-description")
             with Horizontal(id="theme-dark-row", classes="theme-choice"):
@@ -146,7 +153,29 @@ class ThemeWelcomeScreen(Screen[str | None]):
                         classes="theme-choice-description",
                     )
                 yield Button(self._t("tui.theme_welcome_auto"), id="theme-auto")
-            yield Button(self._t("tui.theme_welcome_current"), id="theme-current")
+            if self._service is not None:
+                from zoneinfo import available_timezones
+
+                with Collapsible(title=self._t("interface.welcome_locale"), collapsed=True):
+                    yield SafeSelect(
+                        [
+                            (info.name, info.code)
+                            for info in self._service.i18n.available_languages()
+                        ],
+                        value=self._service.config.general.language,
+                        allow_blank=False,
+                        id="welcome-language",
+                    )
+                    yield AssistedInput(
+                        self._service,
+                        self._service.config.general.timezone,
+                        id="welcome-timezone",
+                        mode="choice",
+                        choices=[(zone, zone) for zone in sorted(available_timezones())],
+                    )
+                    yield Static(self._t("interface.welcome_locale_hint"))
+            with Horizontal(classes="dialog-footer"):
+                yield Button(self._t("tui.theme_welcome_current"), id="theme-current")
 
     def _preview_node(self, node: DOMNode | None) -> None:
         while node is not None and node is not self:
@@ -177,6 +206,27 @@ class ThemeWelcomeScreen(Screen[str | None]):
         choice = event.button.id or ""
         if choice in _CHOICES:
             event.stop()
+            if self._service is not None and self._on_settings is not None:
+                from typing import cast
+                from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+                zone = self.query_one("#welcome-timezone", Input).value.strip()
+                try:
+                    ZoneInfo(zone)
+                except (ZoneInfoNotFoundError, ValueError):
+                    self.notify(self._t("interface.invalid_timezone"), severity="error")
+                    return
+                language = str(cast(Select[str], self.query_one("#welcome-language", Select)).value)
+                self._on_settings(
+                    {
+                        key: value
+                        for key, value in {
+                            "general.language": language,
+                            "general.timezone": zone,
+                        }.items()
+                        if value != getattr(self._service.config.general, key.split(".")[1])
+                    }
+                )
             self.dismiss(_CHOICES[choice])
 
     def action_keep_current(self) -> None:

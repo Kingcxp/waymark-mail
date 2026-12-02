@@ -409,6 +409,11 @@ class NotificationsPane(Vertical):
         if index is not None:
             choices.append((self._service.t("tui.notifications_minimum"), "notif-urgency"))
             entry = self._service.config.notifiers[index]
+            if entry.enabled and any(
+                config.notifier_id == notifier_id and callable(getattr(plugin, "push_text", None))
+                for plugin, config in self._service.runtime.notification_channels()
+            ):
+                choices.append((self._service.t("experience.notification_test"), "notif-test"))
             if entry.provider == "console":
                 choices.append((self._service.t("console.open_console"), "notif-console"))
             gateway = entry.options.get("gateway") or self._gateway_for(
@@ -445,6 +450,21 @@ class NotificationsPane(Vertical):
                 self._choose_urgency(notifier_id)
             elif action == "notif-console":
                 self.app.query_one(TabbedContent).active = "tab-console"
+            elif action == "notif-test":
+                self.app.push_screen(
+                    ConfirmModal(
+                        self._service,
+                        title=self._service.t("experience.notification_test"),
+                        body=self._service.t(
+                            "experience.notification_test_confirm", name=notifier_id
+                        ),
+                        confirm_label=self._service.t("experience.notification_test"),
+                        focus_confirm=False,
+                    ),
+                    callback=lambda confirmed: (
+                        self._start_action(action, notifier_id) if confirmed else None
+                    ),
+                )
             elif action in {"notif-delete", "notif-reinstall"}:
                 reinstall = action == "notif-reinstall"
                 self.app.push_screen(
@@ -533,6 +553,15 @@ class NotificationsPane(Vertical):
             from mailflow_tui.mail_workflows import DeliveriesScreen
 
             self.app.push_screen(DeliveriesScreen(self._service))
+            return
+        if button_id == "notif-test":
+            self.query_one("#notifications-status", Static).update(self._service.t("tui.loading"))
+            result = await self._service.workspace_call(
+                "notification_test", {"channel": notifier_id}
+            )
+            self.query_one("#notifications-status", Static).update(
+                Text("\n".join(row["target"] + ": " + row["message"] for row in result["results"]))
+            )
             return
         if button_id == "notif-add":
             from mailflow_tui.settings import EntryFormScreen

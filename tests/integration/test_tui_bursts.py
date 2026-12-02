@@ -117,6 +117,14 @@ async def test_log_burst_retains_recent_lines_filters_and_exports(tmp_path: Path
                 log_queue.put(f"10:01|INFO|mailflow.runtime|concurrent-marker-{index:03d}")
             await until(pilot, lambda: "concurrent-marker-119" in log_text(app))
             assert log_text(app).count("concurrent-marker-") == 120
+            log_view = app.query_one("#log-view", RichLog)
+            log_view.scroll_home(animate=False, immediate=True)
+            await pilot.pause()
+            log_queue.put("10:01|INFO|mailflow.runtime|concurrent-marker-new")
+            await until(pilot, lambda: "concurrent-marker-new" in log_text(app))
+            assert not log_view.is_vertical_scroll_end
+            await pilot.click(app.query_one("#logs-follow", Button))
+            await until(pilot, lambda: log_view.is_vertical_scroll_end)
             app.query_one("#log-search", Input).value = "info-only-marker"
 
             # Export uses the chosen filter even while the log view is still refreshing.

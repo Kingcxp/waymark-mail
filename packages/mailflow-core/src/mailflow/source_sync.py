@@ -262,12 +262,25 @@ class SourceSync:
             rows.append(
                 {
                     "account_id": account.account_id,
+                    "email": account.email,
+                    "folders": {
+                        role: str(account.options.get(role + "_folder", ""))
+                        for role in ("archive", "trash", "sent")
+                    },
                     "enabled": account.state_sync,
                     "supported": isinstance(source, StateSyncSource),
                     "capabilities": capabilities,
                 }
             )
-        return {"accounts": rows, "operations": await self.journal()}
+        operations = await self.journal()
+        for operation in operations:
+            record = await self.service.storage.get_mail(operation["record_id"])
+            operation["subject"] = (
+                record.mail.subject
+                if record is not None
+                else self.service.t("tui.ask_correct_mail_missing")
+            )
+        return {"accounts": rows, "operations": operations}
 
     async def retry(self, values: dict[str, Any]) -> dict[str, str]:
         require_admin(self.service.t)

@@ -85,6 +85,34 @@ async def _start_embedded_server(
     return server, task
 
 
+def initial_locale_settings() -> dict[str, str]:
+    """Suggest system locale only when creating a new configuration."""
+    import locale
+    import os
+    from datetime import datetime
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+    code = locale.getlocale()[0] or ""
+    result = {"language": "zh-CN" if code.lower().startswith(("zh", "chinese")) else "en"}
+    candidates = [os.environ.get("TZ", ""), getattr(datetime.now().astimezone().tzinfo, "key", "")]
+    with contextlib.suppress(OSError):
+        candidates.append(Path("/etc/timezone").read_text(encoding="utf-8").strip())
+    if os.name != "nt":
+        resolved = str(Path("/etc/localtime").resolve())
+        if "/zoneinfo/" in resolved:
+            candidates.append(resolved.split("/zoneinfo/", 1)[1])
+    for candidate in candidates:
+        if not candidate:
+            continue
+        try:
+            ZoneInfo(candidate)
+        except (ZoneInfoNotFoundError, ValueError):
+            continue
+        result["timezone"] = candidate
+        break
+    return result
+
+
 def ensure_default_config(config_path: str | None) -> str | None:
     """Bootstrap a missing config file from the bundled example.
 
@@ -103,7 +131,13 @@ def ensure_default_config(config_path: str | None) -> str | None:
     if not example.exists():
         return config_path
     path.parent.mkdir(parents=True, exist_ok=True)
-    example_content = example.read_text(encoding="utf-8")
+    import tomllib
+
+    import tomli_w
+
+    raw = tomllib.loads(example.read_text(encoding="utf-8"))
+    raw.setdefault("general", {}).update(initial_locale_settings())
+    example_content = tomli_w.dumps(raw)
     header = (
         "# Bootstrapped from configs/example.toml by 'waymark tui' —\n"
         "# edit freely; this per-developer file is gitignored.\n"

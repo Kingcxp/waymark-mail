@@ -86,6 +86,10 @@ class UserWorkflows:
             from mailflow.notification_policy import reminder_preview
 
             return await reminder_preview(self.service, values)
+        if action == "notification_test":
+            from mailflow.notification_policy import send_test_notification
+
+            return await send_test_notification(self.service, values)
         if action == "notification_preferences":
             return await preferences(self.service, values)
         if action == "connection_check":
@@ -100,6 +104,29 @@ class UserWorkflows:
             )
         if action == "assistant_cancel":
             return await self.service.cancel_smart_plan(str(values.get("plan_id", "")))
+        if action == "source_settings":
+            require_admin(self.service.t)
+            account_id = str(values.get("account_id", ""))
+            index = next(
+                (
+                    i
+                    for i, entry in enumerate(self.service.config.accounts)
+                    if entry.account_id == account_id
+                ),
+                None,
+            )
+            if index is None:
+                raise self.error("experience.source_account_missing")
+            account = self.service.config.accounts[index].model_copy(deep=True)
+            account.state_sync = values.get("enabled") is True
+            for role in ("archive", "trash", "sent"):
+                value = str(values.get("folders", {}).get(role, "")).strip()
+                if value:
+                    account.options[role + "_folder"] = value
+                else:
+                    account.options.pop(role + "_folder", None)
+            await self.service.update_config_entry("accounts", index, account.model_dump())
+            return await self.service.source_sync.status({})
         if action == "source_status":
             return await self.service.source_sync.status(values)
         if action == "source_refresh":

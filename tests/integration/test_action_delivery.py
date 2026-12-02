@@ -816,3 +816,26 @@ async def test_notification_status_distinguishes_configuration_and_capability() 
     assert rows[1]["tasks"] and not rows[1]["mail"]
     service.config.general.task_reminders = False
     assert all(not row["tasks"] for row in (await preferences(service, {}))["channels"])
+
+
+async def test_explicit_notification_test_reports_each_target_without_reminder_receipts() -> None:
+    from mailflow.notification_policy import send_test_notification
+
+    class Targeted(FakeNotifier):
+        async def push_to_target(self, target: str, text: str) -> None:
+            if target == "group:bad":
+                raise TimeoutError()
+            self.sent.append(target)
+
+    storage = MemoryStorage()
+    notifier = Targeted()
+    service = make_service(storage, notifier)
+    config = service.runtime.notification_channels()[0][1]
+    config.options.update(targets=["group:ok", "group:bad"])
+    before = dict(storage.preferences)
+    results = (await send_test_notification(service, {"channel": config.notifier_id}))["results"]
+    assert [(row["target"], row["success"]) for row in results] == [
+        ("group:ok", True),
+        ("group:bad", False),
+    ]
+    assert notifier.sent == ["group:ok"] and storage.preferences == before

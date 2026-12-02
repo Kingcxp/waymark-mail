@@ -357,7 +357,7 @@ class ActionTypeField(Horizontal):
         return [(Text(action_type_label(self._service, name)), name) for name in names]
 
     def compose(self) -> ComposeResult:
-        yield SafeSelect(self._options(), value=self.value, allow_blank=False)
+        yield SafeSelect(self._options(), value=self.value, allow_blank=False, disabled=True)
         yield Button(self._service.t("tui.todo_type_add"), variant="success")
 
     def on_mount(self) -> None:
@@ -374,6 +374,9 @@ class ActionTypeField(Horizontal):
         except Exception as exc:
             if self.is_mounted:
                 self.notify(error_detail(self._service, exc), severity="error")
+        finally:
+            if self.is_mounted:
+                self.query_one(Select).disabled = False
 
     def set_value(self, value: str) -> None:
         self.value = value

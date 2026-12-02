@@ -1867,7 +1867,11 @@
       "auth_failed": "本地实例的连接凭据已失效，请使用 waymark tui list 检查实例。",
       "terminal_required": "连接 TUI 需要交互式终端。仅后台启动请使用 waymark tui --background。",
       "remote_options": "--background 和 --name 用于本地实例；连接远程服务请使用 --remote。",
-      "stop_timeout": "实例仍在停止，请使用 waymark tui list 检查状态。"
+      "stop_timeout": "实例仍在停止，请使用 waymark tui list 检查状态。",
+      "header_version": "版本",
+      "header_started": "启动时间（UTC）",
+      "old_version": "旧代码",
+      "old_runtime": "此实例仍在运行更新前的代码。请先保存当前工作，再停止并启动实例以使用更新。"
     },
     "delivery": {
       "configuration": "发送配置不完整，请检查凭据和接收目标。",
@@ -2121,7 +2125,12 @@
       "channel_no_targets": "尚未设置接收目标或订阅，请添加目标或在聊天中订阅。",
       "channel_unsupported": "此渠道不支持这类通知。",
       "delivery_unverified": "配置已就绪，尚未验证实际投递。",
-      "remote_notifications_readonly": "正在显示服务端通知设置。请在服务端修改连接配置。"
+      "remote_notifications_readonly": "正在显示服务端通知设置。请在服务端修改连接配置。",
+      "notification_test": "发送测试消息",
+      "notification_test_confirm": "向 {name} 已配置的接收目标发送测试消息？此操作不会更改订阅或提醒记录。",
+      "notification_test_body": "Waymark Mail 测试消息：此渠道可以正常投递消息。",
+      "notification_test_sent": "测试消息已发送。",
+      "source_account_missing": "此账户已不存在，请刷新后选择其他账户。"
     },
     "notifications": {
       "usage": "notifications <status|instant|important|tasks|quiet on/off [22:00 08:00]|check>"
@@ -2230,7 +2239,20 @@
       "collision_rename": "保留两份（自动改名）",
       "collision_skip": "跳过已有文件",
       "collision_overwrite": "替换已有文件",
-      "download_progress": "正在下载 {current}/{total}：{filename}"
+      "download_progress": "正在下载 {current}/{total}：{filename}",
+      "logs_following": "跟随最新",
+      "logs_jump_latest": "回到最新",
+      "backup_writing": "备份已整理，正在保存文件……",
+      "backup_reading": "正在读取所选备份……",
+      "backup_inspecting": "正在检查备份内容，准备恢复预览……",
+      "import_previewing": "文件已读取，正在核对版本和导入内容……",
+      "welcome_locale": "语言和时区",
+      "welcome_locale_hint": "请确认邮件时间和提醒使用的时区，之后仍可在设置中修改。",
+      "invalid_timezone": "请选择列表中的有效时区。",
+      "install_resolving": "正在查找插件来源……",
+      "install_installing": "正在安装插件及依赖……",
+      "install_registering": "安装已完成，正在注册插件……",
+      "install_cancelled": "安装已停止，已安装的内容会保留。可以重试或关闭窗口。"
     },
     "make": {
       "title": "Waymark Mail 开发命令",

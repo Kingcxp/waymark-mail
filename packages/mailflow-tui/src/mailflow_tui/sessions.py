@@ -19,6 +19,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from mailflow import __version__
 from mailflow.config import MailFlowConfig, load_config
 
 from mailflow_tui.session_terminal import (
@@ -55,6 +56,8 @@ class SessionInfo:
     pid: int = 0
     port: int = 0
     error: str = ""
+    version: str = ""
+    revision: str = ""
 
     @property
     def path(self) -> Path:
@@ -76,6 +79,31 @@ class SessionInfo:
             temporary.replace(self.path)
         finally:
             temporary.unlink(missing_ok=True)
+
+
+def installed_revision() -> str:
+    """Only inspect this source checkout; installed wheels need no Git executable."""
+    root = Path(__file__).resolve().parents[4]
+    if not (root / ".git").exists():
+        return ""
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--short=12", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+        return result.stdout.strip() if result.returncode == 0 else ""
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def outdated_instance(info: SessionInfo, revision: str) -> bool:
+    return bool(
+        (info.version and info.version != __version__)
+        or (info.revision and revision and info.revision != revision)
+    )
 
 
 def session_directory() -> Path:
@@ -277,6 +305,8 @@ def _new_info(config_path: str | None, name: str | None, local: bool) -> Session
         cwd=str(Path.cwd()),
         token=secrets.token_urlsafe(32),
         created_at=datetime.now(UTC).isoformat(),
+        version=__version__,
+        revision=installed_revision(),
         language=config.general.language or config.i18n.language,
         local=local,
     )
@@ -414,6 +444,8 @@ async def attach_instance(info: SessionInfo, *, takeover: bool = False) -> str:
         "attach",
         takeover=takeover,
         terminal_background=terminal_background_mode(),
+        client_version=__version__,
+        client_revision=await asyncio.to_thread(installed_revision),
     )
     result = await attach_terminal(reader, writer)
     if result == "stopped":
@@ -535,6 +567,20 @@ class SessionHost:
                 assert self.app is not None
                 self.app.screen.refresh(repaint=True, layout=True)
                 self.app.call_after_refresh(self.app.show_startup_splash)
+                if (
+                    hello.get("client_version") and hello["client_version"] != self.info.version
+                ) or (
+                    hello.get("client_revision")
+                    and self.info.revision
+                    and hello["client_revision"] != self.info.revision
+                ):
+                    from mailflow.i18n import I18n
+
+                    self.app.notify(
+                        I18n(self.info.language).t("sessions.old_runtime"),
+                        severity="warning",
+                        timeout=15,
+                    )
                 while self.client is writer and not writer.is_closing():
                     frame = await read_frame(reader)
                     if self.client is not writer:

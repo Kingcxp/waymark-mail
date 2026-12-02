@@ -6,10 +6,10 @@ import hashlib
 import json
 from datetime import UTC, datetime, time, timedelta
 from functools import partial
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 from zoneinfo import ZoneInfo
 
-from mailflow.domain import MailRecord, Urgency
+from mailflow.domain import ComponentKind, MailRecord, Urgency
 from mailflow.errors import error_code
 from mailflow.notifications import connection_configured, format_mail, option_enabled, targets_of
 from mailflow.permissions import require_admin
@@ -48,6 +48,16 @@ def channel_states(service: MailFlowService) -> list[dict[str, Any]]:
             reason = service.t("experience.delivery_incomplete")
         elif config.provider in chat_providers | {"smtp"} and not targets:
             reason = service.t("experience.channel_no_targets")
+        elif config.provider not in chat_providers and any(
+            field.required
+            and not (
+                config.options.get(field.field_id, field.default)
+                if field.into_options
+                else getattr(config, field.field_id, field.default)
+            )
+            for field in service.registry.form_fields(ComponentKind.NOTIFIER, config.provider)
+        ):
+            reason = service.t("experience.delivery_incomplete")
         row: dict[str, Any] = {
             "id": config.notifier_id,
             "provider": config.provider,
@@ -363,3 +373,67 @@ async def reminder_preview(service: MailFlowService, values: dict[str, Any]) -> 
     if not times:
         result["reason"] = service.t("recurrence.preview_none")
     return result
+
+
+async def send_test_notification(
+    service: MailFlowService, values: dict[str, Any]
+) -> dict[str, Any]:
+    """Explicit connection test, independent of normal notification switches and receipts."""
+    import asyncio
+
+    from mailflow.contracts import TargetedNotifier, TextNotifier
+    from mailflow.errors import error_text, translated_error
+    from mailflow.outbound import pace
+
+    require_admin(service.t)
+    identifier = str(values.get("channel", ""))
+    selected = next(
+        (
+            (plugin, config)
+            for plugin, config in service.runtime.notification_channels()
+            if config.notifier_id == identifier
+        ),
+        None,
+    )
+    if selected is None:
+        raise translated_error(ValueError, service.t, "experience.channel_not_loaded")
+    plugin, config = selected
+    if not config.enabled or not callable(getattr(plugin, "push_text", None)):
+        raise translated_error(ValueError, service.t, "experience.channel_unsupported")
+    targets = targets_of(config)
+    if (
+        config.provider in {"onebot", "telegram", "openwechat", "wechatpadpro", "whatsapp", "smtp"}
+        and not targets
+    ):
+        raise translated_error(ValueError, service.t, "experience.channel_no_targets")
+    targeted = getattr(plugin, "push_to_target", None)
+    results: list[dict[str, Any]] = []
+    for target in targets if targets and callable(targeted) else [None]:
+        try:
+            await pace(config)
+            operation = (
+                cast(TargetedNotifier, plugin).push_to_target(
+                    target, service.t("experience.notification_test_body")
+                )
+                if target is not None
+                else cast(TextNotifier, plugin).push_text(
+                    service.t("experience.notification_test_body")
+                )
+            )
+            await asyncio.wait_for(operation, 25)
+            results.append(
+                {
+                    "target": target or identifier,
+                    "success": True,
+                    "message": service.t("experience.notification_test_sent"),
+                }
+            )
+        except Exception as exc:
+            results.append(
+                {
+                    "target": target or identifier,
+                    "success": False,
+                    "message": error_text(exc, service.t),
+                }
+            )
+    return {"results": results}

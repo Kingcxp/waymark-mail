@@ -2163,7 +2163,7 @@ class MailPane(Vertical):
 
                 await self._ask_screen(SourceSyncScreen(self._service, targets))
                 await self.refresh_mail()
-            elif choice in {"compose", "forward", "reply_all"}:
+            elif choice in {"compose", "reply", "forward", "reply_all"}:
                 from mailflow_tui.workspace_screens import ComposeScreen
 
                 await self._ask_screen(
@@ -4277,6 +4277,9 @@ class LogsPane(Vertical):
                     allow_blank=False,
                 )
                 yield Button(
+                    self._service.t("interface.logs_following"), id="logs-follow", variant="success"
+                )
+                yield Button(
                     self._service.t("tui.logs_export"),
                     id="logs-export",
                     variant="primary",
@@ -4341,6 +4344,14 @@ class LogsPane(Vertical):
             _safe_set_value(source, current if current in self._seen_sources else "")
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "logs-follow":
+            event.stop()
+            self._follow_logs = True
+            log_view = self.query_one("#log-view", RichLog)
+            log_view.auto_scroll = True
+            log_view.scroll_end(animate=False, immediate=True)
+            self._sync_follow_button()
+            return
         if event.button.id != "logs-export":
             return
         from mailflow_tui.log_export import LogExportScreen
@@ -4389,6 +4400,10 @@ class LogsPane(Vertical):
             if len(parts) == 4:
                 self._seen_sources.add(self._category_of(parts[2]))
         if not pulled:
+            log_view = self.query_one_optional("#log-view", RichLog)
+            if log_view is not None and log_view.lines and self._pending_log_lines is None:
+                self._follow_logs = log_view.is_vertical_scroll_end
+                self._sync_follow_button()
             return
         self._refresh_source_options()
         self._append_new_lines(pulled)
@@ -4512,6 +4527,14 @@ class LogsPane(Vertical):
         text.append(f"  {message}", style="$ctp-text")
         return text
 
+    def _sync_follow_button(self) -> None:
+        button = self.query_one_optional("#logs-follow", Button)
+        if button is not None:
+            button.label = self._service.t(
+                "interface.logs_following" if self._follow_logs else "interface.logs_jump_latest"
+            )
+            button.variant = "success" if self._follow_logs else "primary"
+
     def _append_new_lines(self, new_lines: list[str], *, preserve_follow: bool = False) -> None:
         """Incremental path: write only rows added since the last drain."""
         if not new_lines:
@@ -4526,6 +4549,7 @@ class LogsPane(Vertical):
         if not preserve_follow and log_view.lines:
             self._follow_logs = log_view.is_vertical_scroll_end
         log_view.auto_scroll = self._follow_logs
+        self._sync_follow_button()
         for line in new_lines:
             text = self._line_to_text(line)
             if text is None:
@@ -4849,6 +4873,8 @@ class MarketPane(Vertical):
         self._market_matcher = SearchMatcher("")
         self._market_stale_status = ""
         self._plugin_busy = False
+        self._plugin_operation = ""
+        self._install_worker: Any = None
         self._market_render_lock = asyncio.Lock()
         self._preview_signature: tuple[str, str, str] | None = None
 
@@ -5029,6 +5055,13 @@ class MarketPane(Vertical):
             button = self.query_one_optional("#" + ident, Button)
             if button is not None:
                 button.disabled = self._plugin_busy or (ident != "market-tools" and plugin is None)
+                if ident == "market-tools":
+                    cancellable = self._plugin_busy and self._plugin_operation == "market-install"
+                    button.disabled = self._plugin_busy and not cancellable
+                    button.label = self._service.t(
+                        "tui.btn_cancel" if cancellable else "tui.market_tools"
+                    )
+                    button.variant = "error" if cancellable else "default"
                 if ident == "market-install":
                     button.disabled = button.disabled or installed
                 elif ident == "market-toggle":
@@ -5311,7 +5344,16 @@ class MarketPane(Vertical):
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
         event.stop()
-        if event.button.disabled or self._plugin_busy:
+        if event.button.disabled:
+            return
+        if self._plugin_busy:
+            if (
+                event.button.id == "market-tools"
+                and self._plugin_operation == "market-install"
+                and self._install_worker is not None
+            ):
+                event.button.disabled = True
+                self._install_worker.cancel()
             return
         button_id = event.button.id
         if button_id == "market-refresh":
@@ -5395,10 +5437,11 @@ class MarketPane(Vertical):
         if self._plugin_busy:
             return
         self._plugin_busy = True
+        self._plugin_operation = button_id
         self._sync_market_controls()
         # pip operations and runtime rebuilds take seconds: run them in
         # an exclusive worker so the market stays interactive
-        self.run_worker(
+        self._install_worker = self.run_worker(
             self._apply_plugin_action(button_id, plugin),
             exclusive=True,
             group="market-action",
@@ -5408,6 +5451,12 @@ class MarketPane(Vertical):
     async def _apply_plugin_action(self, button_id: str, plugin: MarketPlugin) -> None:
         market = self._service.market
         status_node = self.query_one("#market-status", Static)
+
+        async def progress(**event: Any) -> None:
+            if event.get("plugin_id") == plugin.id and self.is_mounted:
+                status_node.update(self._service.t("interface.install_" + event["stage"]))
+
+        unsubscribe = self._service.on("plugin.install.progress", progress)
         try:
             if button_id == "market-install":
                 if market.is_installed(plugin.id, package=plugin.package):
@@ -5432,10 +5481,15 @@ class MarketPane(Vertical):
                 message_key = "plugin.disabled_ok"
             else:
                 return
+        except asyncio.CancelledError:
+            if self.is_mounted:
+                status_node.update(self._service.t("interface.install_cancelled"))
+            raise
         except (KeyError, ValueError, RuntimeError) as exc:
             status_node.update(escape(error_message(self._service, exc)))
             return
         finally:
+            unsubscribe()
             self._plugin_busy = False
             if self.is_mounted:
                 self._sync_market_controls()
@@ -5487,6 +5541,7 @@ class MailFlowApp(App[None]):
         self._service = service
         self._remote = remote
         self._theme_welcome = theme_welcome
+        self._welcome_settings: dict[str, str] = {}
         self._theme_preview: str | None = None
         self._theme_preference = load_theme_preferences() if theme_welcome else {}
         self._terminal_background = terminal_background
@@ -5678,13 +5733,22 @@ class MailFlowApp(App[None]):
             self._theme_preference["theme"] = theme
             if not self._remote and getattr(self._service, "config_path", None) is not None:
                 try:
-                    await self._service.set_config_value("general.theme", theme)
+                    await self._service.apply_settings(
+                        {**self._welcome_settings, "general.theme": theme}
+                    )
+                    self._welcome_settings.clear()
                 except Exception:
                     logger.warning("could not save initial theme to config", exc_info=True)
                     self.notify(
                         self._service.t("tui.theme_save_failed"),
                         severity="warning",
                     )
+        if theme is None and self._welcome_settings and not self._remote:
+            try:
+                await self._service.apply_settings(self._welcome_settings)
+                self._welcome_settings.clear()
+            except Exception as exc:
+                self.notify(error_message(self._service, exc), severity="warning")
         self._theme_preview = None
         self._apply_color_scheme()
         if not saved:
@@ -5798,6 +5862,8 @@ class MailFlowApp(App[None]):
                         self._service.t,
                         current_theme=configured_theme,
                         on_preview=self.preview_color_scheme,
+                        service=self._service if not self._remote else None,
+                        on_settings=self._welcome_settings.update,
                     ),
                     self._theme_welcome_selected,
                 )

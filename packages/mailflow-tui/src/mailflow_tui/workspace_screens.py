@@ -56,7 +56,7 @@ class SourceSyncScreen(WorkflowScreen):
                 yield Checkbox(self.t("experience.source_enabled"), id="source-enabled")
                 for role in ("archive", "trash", "sent"):
                     yield Static(self.t("experience.folder_" + role))
-                    yield Input(id="source-" + role)
+                    yield AssistedInput(self.service, id="source-" + role, mode="choice")
                 yield TextArea("", id="source-status", read_only=True)
             yield SafeSelect([], id="source-pending", prompt=self.t("experience.source_pending"))
             yield Static("", id="workflow-status", markup=False)
@@ -77,7 +77,7 @@ class SourceSyncScreen(WorkflowScreen):
                     ("back", "back"),
                 ],
             ]:
-                with Horizontal():
+                with Horizontal(classes="dialog-footer"):
                     for op, key in row:
                         yield Button(
                             self.t("experience." + key) if op != "save" else self.t("tui.btn_save"),
@@ -90,7 +90,22 @@ class SourceSyncScreen(WorkflowScreen):
         await self.render_state(await self.service.workspace_call("source_status"))
 
     async def render_state(self, state: dict[str, Any]) -> None:
+        previous_ids = [row["account_id"] for row in self.source_state["accounts"]]
         self.source_state = state
+        if previous_ids != [row["account_id"] for row in state["accounts"]]:
+            select = cast(Select[str], self.query_one("#source-account", Select))
+            selected = select.value
+            select.set_options(
+                [
+                    (
+                        row["account_id"] + (" · " + row["email"] if row.get("email") else ""),
+                        row["account_id"],
+                    )
+                    for row in state["accounts"]
+                ]
+            )
+            if selected in [row["account_id"] for row in state["accounts"]]:
+                select.value = selected
         text: list[str] = []
         for row in state["accounts"]:
             if row["capabilities"]:
@@ -118,9 +133,24 @@ class SourceSyncScreen(WorkflowScreen):
                     )
         self.query_one("#source-status", TextArea).load_text("\n".join(text))
         cast(Select[str], self.query_one("#source-pending", Select)).set_options(
-            [(r["account_id"] + " · " + r["record_id"], r["id"]) for r in state["operations"]]
+            [
+                (r["account_id"] + " · " + r.get("subject", r["record_id"]), r["id"])
+                for r in state["operations"]
+            ]
         )
+        self._folder_choices()
         self.update_buttons()
+
+    def _folder_choices(self) -> None:
+        account_id = str(cast(Select[str], self.query_one("#source-account", Select)).value)
+        folders = self.capabilities.get(account_id, {}).get("folders", {})
+        choices = [(name, name) for name in dict.fromkeys(folders.values())]
+        for role in ("archive", "trash", "sent"):
+            field = self.query_one("#source-" + role, Input)
+            picker = field.parent
+            if isinstance(picker, AssistedInput):
+                picker.choices = choices
+                picker.query_one(Button).disabled = not choices
 
     def update_buttons(self) -> None:
         if not self.is_attached:
@@ -157,14 +187,16 @@ class SourceSyncScreen(WorkflowScreen):
     def on_select_changed(self, event: Select.Changed) -> None:
         if event.select.id == "source-account":
             account = next(
-                (a for a in self.service.config.accounts if a.account_id == event.value), None
+                (row for row in self.source_state["accounts"] if row["account_id"] == event.value),
+                None,
             )
             if account:
-                self.query_one("#source-enabled", Checkbox).value = account.state_sync
+                self.query_one("#source-enabled", Checkbox).value = account["enabled"]
                 for role in ("archive", "trash", "sent"):
-                    self.query_one("#source-" + role, Input).value = str(
-                        account.options.get(role + "_folder", "")
+                    self.query_one("#source-" + role, Input).value = account.get("folders", {}).get(
+                        role, ""
                     )
+        self._folder_choices()
         self.update_buttons()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
@@ -182,20 +214,17 @@ class SourceSyncScreen(WorkflowScreen):
         try:
             if ident == "source-save":
                 account_id = cast(Select[str], self.query_one("#source-account", Select)).value
-                index = next(
-                    i
-                    for i, a in enumerate(self.service.config.accounts)
-                    if a.account_id == account_id
+                await self.service.workspace_call(
+                    "source_settings",
+                    {
+                        "account_id": account_id,
+                        "enabled": self.query_one("#source-enabled", Checkbox).value,
+                        "folders": {
+                            role: self.query_one("#source-" + role, Input).value
+                            for role in ("archive", "trash", "sent")
+                        },
+                    },
                 )
-                account = self.service.config.accounts[index].model_copy(deep=True)
-                account.state_sync = self.query_one("#source-enabled", Checkbox).value
-                for role in ("archive", "trash", "sent"):
-                    raw = self.query_one("#source-" + role, Input).value.strip()
-                    if raw:
-                        account.options[role + "_folder"] = raw
-                    else:
-                        account.options.pop(role + "_folder", None)
-                await self.service.update_config_entry("accounts", index, account.model_dump())
                 self.status(self.t("experience.saved"))
             elif ident in {"source-delete", "source-restore"}:
                 pending = await self.service.workspace_call(

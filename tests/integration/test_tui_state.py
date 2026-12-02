@@ -263,9 +263,11 @@ async def test_stored_html_is_readable_in_mail_reader_and_related_task(host: Any
         detail = str(action_detail.query_one("#action-mail-detail", Static).render())
         assert "First paragraph\nSecond line" in detail and "<p>" not in detail
         action_detail.query_one("#action-source-mail", Button).press()
-        await settle(pilot)
         mail_table = app.query_one("#mail-table", SelectionTable)
-        assert cursor(mail_table) == "html" and mail_table.checked_keys == {"html"}
+        await until(
+            pilot,
+            lambda: cursor(mail_table) == "html" and mail_table.checked_keys == {"html"},
+        )
         assert app.focused is mail_table
         tabs = app.query_one(TabbedContent)
         tabs.active = "tab-actions"
@@ -506,7 +508,9 @@ async def test_selected_batches_keep_scope_retry_failures_and_undo_mail(
         task_menu.highlighted = task_menu.get_option_index("change_type")
         await pilot.press("enter")
         await until(pilot, lambda: isinstance(app.screen, ActionTypePicker))
-        await pilot.pause()
+        await until(
+            pilot, lambda: not app.screen.query_one("#batch-action-type Select", Select).disabled
+        )
         app.screen.query_one("#batch-action-type Select", Select).value = "Work"
         await pilot.pause()
         app.screen.query_one("#type-apply", Button).press()

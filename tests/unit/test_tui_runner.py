@@ -82,8 +82,15 @@ class TestEnsureDefaultConfig:
         (tmp_path / "configs" / "example.toml").write_text("[general]\n", encoding="utf-8")
 
         target = str(tmp_path / "configs" / "development.toml")
+        monkeypatch.setenv("TZ", "Asia/Shanghai")
+        monkeypatch.setattr("locale.getlocale", lambda: ("Chinese (Simplified)_China", "936"))
         result = ensure_default_config(target)
 
+        from mailflow.config import load_config
+
+        config = load_config(target)
+        assert config.general.language == "zh-CN"
+        assert config.general.timezone == "Asia/Shanghai"
         assert result == target
         assert Path(target).is_file()
 
@@ -139,3 +146,34 @@ class TestEnsureDefaultConfig:
         assert I18n().t("sessions.config_invalid", path=cli_target) in " ".join(
             invalid.output.split()
         )
+
+
+def test_instance_metadata_retains_start_version_and_reads_old_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+    from dataclasses import asdict
+
+    from mailflow import __version__
+    from mailflow_tui.sessions import SessionInfo, outdated_instance
+
+    info = SessionInfo(
+        id="test",
+        name="test",
+        config=None,
+        cwd=str(tmp_path),
+        token="private",
+        created_at="2026-12-02T00:00:00+00:00",
+        version=__version__,
+        revision="old",
+    )
+    assert outdated_instance(info, "new")
+    assert not outdated_instance(info, "old")
+    old = asdict(info)
+    old.pop("version")
+    old.pop("revision")
+    assert SessionInfo(**old).version == ""
+    monkeypatch.setenv("MAILFLOW_SESSION_DIR", str(tmp_path))
+    info.save()
+    stored = json.loads(info.path.read_text(encoding="utf-8"))
+    assert stored["revision"] == "old" and stored["created_at"] == info.created_at

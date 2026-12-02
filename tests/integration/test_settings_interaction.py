@@ -828,3 +828,45 @@ async def test_notification_saves_keep_active_analysis_and_other_channels(
     finally:
         pending.cancel()
         await asyncio.gather(pending, return_exceptions=True)
+
+
+async def test_local_install_cancel_keeps_folder_and_allows_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mailflow_tui.install import InstallScreen
+    from textual.widgets import DirectoryTree
+
+    service = commands_service()
+    entered, released = asyncio.Event(), asyncio.Event()
+    attempts: list[Path] = []
+
+    async def install(path: Path) -> str:
+        attempts.append(path)
+        await service.events.emit("plugin.install.progress", plugin_id="fake", stage="installing")
+        if len(attempts) == 1:
+            entered.set()
+            try:
+                await asyncio.Future()
+            finally:
+                released.set()
+        return "done"
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(service, "plugin_install_local", install)
+    app = App[None]()
+    async with app.run_test(size=(80, 24)) as pilot:
+        screen = InstallScreen(service)
+        app.push_screen(screen)
+        await pilot.pause()
+        screen.query_one(DirectoryTree).cursor_line = 0
+        screen.query_one("#install-run", Button).press()
+        await asyncio.wait_for(entered.wait(), 3)
+        screen.query_one("#install-cancel", Button).press()
+        await until(pilot, released.is_set)
+        await until(pilot, lambda: not screen.query_one("#install-cancel", Button).disabled)
+        assert app.screen is screen
+        assert not screen.query_one("#install-run", Button).disabled
+        assert screen.query_one(DirectoryTree).path == tmp_path
+        screen.query_one("#install-run", Button).press()
+        await until(pilot, lambda: app.screen is not screen)
+        assert attempts == [tmp_path, tmp_path]

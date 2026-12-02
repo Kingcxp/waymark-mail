@@ -71,6 +71,10 @@ Enter a request beside the mail or task list and choose **Smart action**. The
 **Console** tab also accepts commands: try `/waymark help`, or address the
 assistant with `@Waymark`.
 
+Search covers all locally stored mail. Smart actions show their scope before
+execution, and task forms can preview upcoming reminders. The Console menu searches
+messages retained during the current service run.
+
 Keep `--no-sync` on everyday commands to preserve installed plugins. Run
 `make sync` when you want to synchronize dependencies; `make help` only shows help.
 
@@ -85,6 +89,9 @@ uv run --no-sync waymark tui list
 uv run --no-sync waymark tui attach inbox
 uv run --no-sync waymark tui stop inbox
 ```
+
+The instance list includes its start time and code version. Pulling an update does
+not replace an already running instance; save your work, then stop and start it.
 
 For a headless service, use `waymark run -c configs/local.toml`. For remote access,
 configure server credentials, start `waymark serve -c configs/local.toml`, then
