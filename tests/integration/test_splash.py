@@ -40,20 +40,27 @@ async def test_saved_local_config_theme_wins_over_stale_machine_preference(
 
 
 @pytest.mark.asyncio
-async def test_splash_shows_then_dismisses(tmp_path: Path) -> None:
+async def test_splash_shows_then_dismisses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """With splash=True the boot screen appears and removes itself."""
+    from mailflow_tui import splash as splash_module
+
+    elapsed = 0.0
+    monkeypatch.setattr(splash_module, "monotonic", lambda: elapsed)
     app, service = await make_app(tmp_path, splash=True)
     try:
         async with app.run_test() as pilot:
-            await pilot.pause(0.2)
+            await until(pilot, lambda: isinstance(app.screen, SplashScreen))
             assert isinstance(app.screen, SplashScreen)
-            artwork = app.screen.query_one("#splash-art", Static).render()
-            assert str(app.screen.query_one("#splash-art", Static).content).isascii()
-            await pilot.pause(0.15)
-            assert app.screen.query_one("#splash-art", Static).render() != artwork
-            # Wait past the automatic welcome (default 3 seconds).
-            await pilot.pause(4.0)
-            assert not isinstance(app.screen, SplashScreen)
+            art = app.screen.query_one("#splash-art", Static)
+            artwork = art.render()
+            assert str(art.content).isascii()
+            # Advance the animation clock, then let its real timer paint it.
+            # Adjacent frames need not differ within a fixed 150 ms window.
+            elapsed = 1.4
+            await until(pilot, lambda: art.render() != artwork)
+            await until(pilot, lambda: not isinstance(app.screen, SplashScreen))
             from textual.widgets import TabbedContent
 
             assert app.query_one(TabbedContent) is not None
