@@ -845,7 +845,7 @@ async def test_custom_todo_create_show_delete(tmp_path: Path) -> None:
     form lands in the custom-action store, shows up in the table, and is
     deleted for real (custom todos have no dismissal semantics)."""
     from mailflow.domain import ActionItem
-    from textual.widgets import DataTable
+    from mailflow_tui.widgets import SelectionTable
 
     service = await start_service_quiet(tmp_path)
     CommandRouter(service)
@@ -881,7 +881,7 @@ async def test_custom_todo_create_show_delete(tmp_path: Path) -> None:
             app.screen.query_one("#todo-location", Input).value = "会议室 2"
             app.screen.query_one("#todo-url", Input).value = "https://example.com/report"
             app.screen.query_one("#todo-save", Button).press()
-            await pilot.pause(0.3)
+            await until(pilot, lambda: not isinstance(app.screen, TodoCreateModal))
 
             # persisted in the custom store with the right fields
             custom = await service.storage.list_custom_actions()
@@ -899,33 +899,28 @@ async def test_custom_todo_create_show_delete(tmp_path: Path) -> None:
             )
 
             # shows up in the actions table
-            table = cast(DataTable[Any], app.query_one("#actions-table", DataTable))
+            table = app.query_one("#actions-table", SelectionTable)
+            await until(pilot, lambda: item.item_id in table.visible_keys())
             rows = " ".join(
                 " ".join(str(c) for c in table.get_row_at(i)) for i in range(table.row_count)
             )
             assert "给导师发进度报告" in rows
 
-            # edit it from the table selection: the Edit button opens the same
-            # form pre-filled and the change is persisted. A concurrent
-            # actions refresh can move the cursor between move_cursor and the
-            # press, so retry until the pre-filled modal is actually up.
+            # Cursor movement alone is not selection. Select the row as a user
+            # would, then open the edit form once.
             from mailflow_tui.todo_create import TodoEditModal
 
-            for _ in range(10):
-                idx = table.get_row_index(item.item_id)
-                table.move_cursor(row=idx, animate=False)  # pyright: ignore[reportUnknownMemberType]
-                await pilot.pause(0.1)
-                app.query_one("#actions-edit", Button).press()
-                await pilot.pause(0.3)
-                if (
-                    isinstance(app.screen, TodoEditModal)
-                    and str(app.screen.query_one("#todo-summary", Input).value)
-                    == "给导师发进度报告"
-                ):
-                    break
-                if isinstance(app.screen, TodoEditModal):
-                    app.screen.dismiss(False)  # pyright: ignore[reportUnknownMemberType]
-                    await pilot.pause(0.1)
+            table.focus()
+            await pilot.press("escape")
+            assert not table.checked_keys
+            assert app.query_one("#actions-edit", Button).disabled
+            idx = table.get_row_index(item.item_id)
+            assert await pilot.click(table, offset=(25, idx + 2))
+            assert table.checked_keys == {item.item_id}
+            assert not app.query_one("#actions-edit", Button).disabled
+            assert await pilot.click("#actions-edit")
+            await until(pilot, lambda: isinstance(app.screen, TodoEditModal))
+            await pilot.pause()
             edit_summary = app.screen.query_one("#todo-summary", Input)
             assert str(edit_summary.value) == "给导师发进度报告"  # pre-filled
             edit_summary.value = "给导师发周报"
@@ -956,10 +951,10 @@ async def test_custom_todo_create_show_delete(tmp_path: Path) -> None:
 
             # delete it: custom todos are removed for real
             idx = table.get_row_index(item.item_id)
-            table.move_cursor(row=idx, animate=False)  # pyright: ignore[reportUnknownMemberType]
-            await pilot.pause(0.05)
-            app.query_one("#actions-delete", Button).press()
-            await pilot.pause(0.3)
+            assert await pilot.click(table, offset=(25, idx + 2))
+            assert table.checked_keys == {item.item_id}
+            assert await pilot.click("#actions-delete")
+            await until(pilot, lambda: table.row_count == 0)
             assert await service.storage.list_custom_actions() == []
             app.exit()
             await pilot.pause()
