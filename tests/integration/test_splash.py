@@ -40,9 +40,7 @@ async def test_saved_local_config_theme_wins_over_stale_machine_preference(
 
 
 @pytest.mark.asyncio
-async def test_splash_shows_then_dismisses(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_splash_shows_then_dismisses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """With splash=True the boot screen appears and removes itself."""
     from mailflow_tui import splash as splash_module
 
