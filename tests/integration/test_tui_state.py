@@ -1451,7 +1451,8 @@ async def test_narrow_views_keep_actions_and_scrolling_dialogs_usable(host: Any)
             assert keys(table) == ["selected"] and search.value == "Keep"
             assert table.size.height >= 6
             assert app.query_one("#mail-detail").display == (width >= 110)
-            await pilot.click("#btn-more")
+            table.focus()
+            await pilot.press("m")
             await pilot.pause()
             assert app.query(PopupMenu)
             await pilot.press("escape")

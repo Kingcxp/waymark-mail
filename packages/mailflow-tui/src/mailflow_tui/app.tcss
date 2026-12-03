@@ -397,7 +397,7 @@ ActionModal {
 
 #mail-actions-buttons {
     height: auto;
-    width: 1fr;
+    width: 3fr;
 }
 
 #mail-actions-row1,
@@ -410,10 +410,8 @@ ActionModal {
 /* The three selects take two thirds of the row (2fr each) and the button
    container one third; every button stretches to the same width inside its
    row and min-width 0 keeps the container from overflowing the screen. */
-#mail-filter-controls { height: 3; }
-
 #mail-controls Select {
-    width: 1fr;
+    width: 2fr;
     min-width: 0;
     margin-right: 1;
 }
@@ -520,8 +518,8 @@ ActionTypeField > Button {
     padding: 0 1;
 }
 
-#actions-buttons Button {
-    width: 1fr; min-width: 0; margin-right: 1;
+#actions-type-filter {
+    width: auto;
 }
 
 #actions-hint {
@@ -1721,5 +1719,3 @@ MailPane.narrow #mail-detail, ActionsPane.narrow #actions-detail { display: none
 MailPane.narrow #mail-table, ActionsPane.narrow #actions-table { width: 100%; }
 MailPane.narrow #mail-actions-row2, MailPane.narrow #mail-actions-row3 { display: none; }
 MailPane.narrow.analysing #mail-actions-row2, MailPane.narrow.analysing #mail-actions-row3 { display: block; }
-MailPane.narrow #mail-actions-row1 Button { height: 2; padding: 0 1; }
-ActionsPane.narrow #actions-buttons Button { height: 2; padding: 0 1; }

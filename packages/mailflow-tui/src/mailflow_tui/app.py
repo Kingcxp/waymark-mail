@@ -1160,29 +1160,25 @@ class MailPane(Vertical):
                 yield Static("", id="mail-attachments")
                 yield Static("", id="mail-subject")
                 yield Static("", id="mail-body")
-        with Vertical(id="mail-controls"):
-            with Horizontal(id="mail-filter-controls"):
-                yield SafeSelect(self._urgency_options(), id="urgency-select", allow_blank=False)
-                yield SafeSelect(
-                    self._urgency_filter_options(), id="mail-urgency-filter", allow_blank=False
-                )
-                yield SafeSelect(
-                    [
-                        (self._service.t("tui.sort_time"), "time"),
-                        (self._service.t("tui.sort_urgency"), "urgency"),
-                    ],
-                    id="mail-sort",
-                    allow_blank=False,
-                )
+        with Horizontal(id="mail-controls"):
+            yield SafeSelect(self._urgency_options(), id="urgency-select", allow_blank=False)
+            yield SafeSelect(
+                self._urgency_filter_options(), id="mail-urgency-filter", allow_blank=False
+            )
+            yield SafeSelect(
+                [
+                    (self._service.t("tui.sort_time"), "time"),
+                    (self._service.t("tui.sort_urgency"), "urgency"),
+                ],
+                id="mail-sort",
+                allow_blank=False,
+            )
             with Vertical(id="mail-actions-buttons"):
                 with Horizontal(id="mail-actions-row1"):
                     yield Button(
                         self._service.t("tui.btn_refresh"), id="btn-refresh", variant="primary"
                     )
                     yield Button(self._service.t("tui.btn_trash"), id="btn-trash", variant="error")
-                    yield Button(
-                        self._service.t("interface.more"), id="btn-more", variant="primary"
-                    )
                     yield Button(
                         self._service.t("tui.btn_ask_correct"),
                         id="btn-ask-correct",
@@ -1224,7 +1220,6 @@ class MailPane(Vertical):
         return (
             (
                 ("btn-refresh", "tui.btn_refresh", "primary"),
-                ("btn-more", "interface.more", "primary"),
                 ("btn-trash", "tui.btn_trash", "error"),
                 ("btn-ask-correct", "tui.btn_ask_correct", "warning"),
             ),
@@ -2030,14 +2025,6 @@ class MailPane(Vertical):
         button_id = event.button.id
         if button_id == "smart-action":
             self.run_worker(self._toggle_smart_action(), group="smart-action", exit_on_error=False)
-            return
-        if button_id == "btn-more":
-            self.run_worker(
-                self._mail_tools(anchor=event.button),
-                exclusive=True,
-                group="mail-tools",
-                exit_on_error=False,
-            )
             return
         if button_id == "btn-refresh":
             self._smart_action_result = None
@@ -2923,7 +2910,6 @@ class ActionsPane(Vertical):
                 id="actions-type-filter",
                 variant="success",
             )
-            yield Button(self._service.t("interface.more"), id="actions-more", variant="primary")
         yield Static(self._service.t("tui.empty"), id="actions-hint")
 
     async def on_mount(self) -> None:
@@ -2987,7 +2973,6 @@ class ActionsPane(Vertical):
                 "actions-edit": "tui.btn_edit",
                 "actions-delete": "tui.btn_delete_todo",
                 "actions-status": "interface.action_status",
-                "actions-more": "interface.more",
                 "actions-smart-action": "tui.smart_action",
                 "actions-source-mail": "tui.action_open_source",
             },
@@ -3416,14 +3401,6 @@ class ActionsPane(Vertical):
                     )
 
                 cast(Any, self).app.push_screen(modal, type_filter_closed)
-            return
-        if button_id == "actions-more":
-            self.run_worker(
-                self._more_actions(anchor=self.query_one("#actions-more", Button)),
-                group="actions-menu",
-                exclusive=True,
-                exit_on_error=False,
-            )
             return
         if button_id in {"actions-filters", "actions-plans"}:
             from mailflow_tui.workspace_screens import ActionFiltersScreen, PlansScreen
