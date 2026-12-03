@@ -277,10 +277,10 @@ async def test_provision_install_failure_marks_error() -> None:
             raise GatewaySetupError("gateway.napcat_retired", detail="fake installer cause")
 
     provisioner = FailingInstall()
-    manager, _storage = _manager(provisioner)
+    manager, storage = _manager(provisioner)
 
     with pytest.raises(GatewaySetupError) as failure:
-        await manager.provision("fake-gw", "gw-1", {})
+        await manager.provision("fake-gw", "gw-1", {}, autostart=False)
 
     instance = manager.instance("fake-gw", "gw-1")
     assert instance is not None
@@ -291,8 +291,14 @@ async def test_provision_install_failure_marks_error() -> None:
     assert I18n("en").t(failure.value.code) in instance.error
     assert provisioner.stopped == ["gw-1"]
 
-    # Re-login reuses the same instance even when its installer is unavailable.
+    # A failed setup must remain discoverable after a service restart, so
+    # re-login can reuse its existing installation without another download.
+    manager, restarted_storage = _manager(provisioner)
+    restarted_storage.preferences.update(storage.preferences)
     try:
+        await manager.start()
+        restored = manager.instance("fake-gw", "gw-1")
+        assert restored is not None and restored.status == "error"
         reused = await manager.provision("fake-gw", "gw-1", {}, install=False)
         assert reused.instance_id == "gw-1" and reused.status == "running"
         assert provisioner.started == ["gw-1"]
@@ -303,6 +309,7 @@ async def test_provision_install_failure_marks_error() -> None:
 @pytest.mark.asyncio
 async def test_provision_start_failure_stops_partial_gateway() -> None:
     """A failed readiness check must not leave a launched child unmanaged."""
+    from mailflow.config import NotifierConfig
 
     class FailingStart(FakeProvisioner):
         async def start(self, instance_id: str, options: dict[str, Any]) -> GatewayInstance:
@@ -310,15 +317,32 @@ async def test_provision_start_failure_stops_partial_gateway() -> None:
             raise RuntimeError("gateway did not become ready")
 
     provisioner = FailingStart()
-    manager, _storage = _manager(provisioner)
+    config = MailFlowConfig(
+        notifiers=[
+            NotifierConfig(notifier_id="gw-1", provider="console", options={"gateway": "fake-gw"})
+        ]
+    )
+    manager, storage = _manager(provisioner, config)
 
     with pytest.raises(RuntimeError, match="start failed"):
-        await manager.provision("fake-gw", "gw-1", {})
+        await manager.provision("fake-gw", "gw-1", {}, autostart=False)
 
     instance = manager.instance("fake-gw", "gw-1")
     assert instance is not None
     assert instance.status == "error"
     assert provisioner.stopped == ["gw-1"]
+    # Old releases left a saved failure outside the instance index. The
+    # configured channel is enough to recover it without deleting user data.
+    manager, restarted_storage = _manager(provisioner, config)
+    restarted_storage.preferences.update(
+        {key: value for key, value in storage.preferences.items() if not key.endswith(".ids")}
+    )
+    try:
+        await manager.start()
+        restored = manager.instance("fake-gw", "gw-1")
+        assert restored is not None and restored.status == "error"
+    finally:
+        await manager.stop()
 
 
 @pytest.mark.asyncio

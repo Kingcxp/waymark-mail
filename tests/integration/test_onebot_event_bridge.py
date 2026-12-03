@@ -82,9 +82,12 @@ async def _post(bridge_port: int, event: dict[str, Any]) -> None:
 
 
 @pytest.mark.asyncio
-async def test_bridge_forwards_message_and_sends_reply() -> None:
+async def test_bridge_forwards_message_and_sends_reply(monkeypatch: pytest.MonkeyPatch) -> None:
     """A group message event is forwarded to bot_url; the reply is sent back
     via send_group_msg."""
+    # A system proxy must not intercept either local bridge hop.
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:1")
+    monkeypatch.setenv("NO_PROXY", "")
     bot = _Recorder(reply="Subscribed to mail notifications.")
     onebot = _Recorder()
     await bot.start()

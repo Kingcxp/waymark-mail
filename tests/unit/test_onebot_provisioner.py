@@ -47,6 +47,7 @@ async def test_linux_start_launches_appimage_with_absolute_path(
 ) -> None:
     monkeypatch.chdir(tmp_path)
     instance = _instance_dir("A-Bot-NapCat-5baf4a")
+    monkeypatch.setenv("NAPCAT_WEBUI_PREFERRED_PORT", "65000")
     instance.mkdir(parents=True, exist_ok=True)
     appimage = instance / "QQ-50969_NapCat-v4.18.19-amd64.AppImage"
     appimage.write_bytes(b"#!fake-appimage")
@@ -101,6 +102,8 @@ async def test_linux_start_launches_appimage_with_absolute_path(
         # what we assert on
         assert "did not answer" in str(exc) or "started" in str(exc)
     command = captured["command"]
+    config = json.loads((instance / "config/webui.json").read_text("utf-8"))
+    assert captured["env"]["NAPCAT_WEBUI_PREFERRED_PORT"] == str(config["port"])
     assert command[0] == "xvfb-run"
     # the AppImage path must be absolute — a relative path would
     # double-prefix against the child's cwd and fail with 'not found'
@@ -121,6 +124,44 @@ def _fake_run(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
 
 async def _async_false() -> bool:
     return False
+
+
+@pytest.mark.asyncio
+async def test_local_gateway_connections_ignore_system_proxy(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from mailflow.config import NotifierConfig
+    from mailflow.i18n import I18n
+    from mailflow_notify_onebot.plugin import OneBotNotifier
+    from mailflow_tui.notifications import NotifierProbe
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.example.test:8080")
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example.test:8080")
+    monkeypatch.setenv("ALL_PROXY", "http://proxy.example.test:8080")
+    monkeypatch.setenv("NO_PROXY", "")
+
+    class LocalTransport(httpx.AsyncBaseTransport):
+        def __init__(self, **kwargs: Any) -> None:
+            self.proxy = kwargs.get("proxy")
+
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            if self.proxy is not None:
+                raise httpx.ConnectError("proxy cannot reach this host", request=request)
+            assert request.url.host == "127.0.0.1"
+            return httpx.Response(
+                200, json={"status": "ok", "retcode": 0, "data": {"user_id": 12345}}
+            )
+
+    monkeypatch.setattr("httpx._client.AsyncHTTPTransport", LocalTransport)
+    provisioner = NapCatProvisioner()
+    assert await provisioner._probe_uin("local") == "12345"  # pyright: ignore[reportPrivateUsage]
+    assert await provisioner._wait_http("local", wait_seconds=0.01)  # pyright: ignore[reportPrivateUsage]
+    assert await provisioner._wait_http_port(6099, wait_seconds=0.01)  # pyright: ignore[reportPrivateUsage]
+    options = {"http_url": "http://127.0.0.1:3327", "targets": ["group:12345"]}
+    assert "12345" in await NotifierProbe.probe("onebot", options, I18n("en").t)
+    notifier = OneBotNotifier(NotifierConfig(notifier_id="qq", provider="onebot", options=options))
+    await notifier.push_text("A local notification")
 
 
 def _available_command(name: str) -> str:
@@ -513,10 +554,17 @@ async def test_archive_container_stop_and_cancel_keep_login_and_other_containers
     cancel_boot = False
     active_webui_port = 0
     configured_webui_port = 0
+    requested_webui_ports: list[int | None] = []
+    logged_in = False
     pending_log: Path | None = None
     client_type = httpx.AsyncClient
 
     def http_response(request: httpx.Request) -> httpx.Response:
+        if request.url.port == 39999 and logged_in:
+            return httpx.Response(
+                200, json={"status": "ok", "retcode": 0, "data": {"user_id": 123456}}
+            )
+        requested_webui_ports.append(request.url.port)
         if request.url.port != active_webui_port:
             raise httpx.ConnectError("old WebUI port is closed", request=request)
         if request.url.path == "/api/auth/login":
@@ -528,7 +576,7 @@ async def test_archive_container_stop_and_cancel_keep_login_and_other_containers
             200,
             json={
                 "code": 0,
-                "data": {"isLogin": False, "qrcodeurl": "https://qq.example.test/login"},
+                "data": {"isLogin": logged_in, "qrcodeurl": "https://qq.example.test/login"},
             },
         )
 
@@ -594,7 +642,15 @@ async def test_archive_container_stop_and_cancel_keep_login_and_other_containers
         # NapCat can select another free port on restart without updating its
         # configuration file. Its own startup output contains the actual port.
         configured_webui_port = config["port"]
-        active_webui_port = configured_webui_port + (7 if len(commands) > 1 else 0)
+        container_env = dict(
+            command[index + 1].split("=", 1)
+            for index, argument in enumerate(command[:-1])
+            if argument == "--env"
+        )
+        # The archived image can supply its own preferred WebUI port. NapCat
+        # tries that before webui.json, so the launcher must pass our port.
+        active_webui_port = int(container_env.get("NAPCAT_WEBUI_PREFERRED_PORT", "6099"))
+        active_webui_port += 7 if len(commands) > 1 else 0
         log_file = Path(kwargs["cwd"]) / "napcat.log"
         if len(commands) == 2:
             pending_log = log_file
@@ -614,11 +670,27 @@ async def test_archive_container_stop_and_cancel_keep_login_and_other_containers
     def terminate(process: Process, **kwargs: Any) -> None:
         process.returncode = 0
 
-    async def bridge(instance_id: str, options: dict[str, Any]) -> Any:
-        class Bridge:
-            url = "http://127.0.0.1:18321/onebot/event"
+    def memory_usage(pid: int) -> float:
+        return 0.0
 
-        return Bridge()
+    class Bridge:
+        def __init__(
+            self, instance_id: str, port: int, bot_url: str, onebot_url: str, token: str = ""
+        ) -> None:
+            self.url = f"http://127.0.0.1:{port}/onebot/event"
+            self.onebot_url = onebot_url
+            self.bot_url = bot_url
+            self.token = token
+            self.running = False
+
+        async def start(self) -> None:
+            self.running = True
+
+        async def stop(self) -> None:
+            self.running = False
+
+        def matches_connection(self, bot_url: str, token: str) -> bool:
+            return self.bot_url == bot_url and self.token == token
 
     async def port_ready(port: int, wait_seconds: float = 2.0) -> bool:
         nonlocal pending_log
@@ -640,8 +712,9 @@ async def test_archive_container_stop_and_cancel_keep_login_and_other_containers
     monkeypatch.setattr(archive_mod, "terminate_process", terminate)
     monkeypatch.setattr(gw_mod.subprocess, "Popen", launch)
     monkeypatch.setattr(gw_mod.subprocess, "run", subprocess_run)
+    monkeypatch.setattr(gw_mod, "_OneBotEventBridge", Bridge)
+    monkeypatch.setattr(gw_mod, "_tree_rss_mb", memory_usage)
     provisioner = NapCatProvisioner()
-    monkeypatch.setattr(provisioner, "ensure_bridge", bridge)
     monkeypatch.setattr(provisioner, "_wait_http_port", port_ready)
     for index, instance_id in enumerate(("normal", "cancelled")):
         target = _instance_dir(instance_id)
@@ -654,31 +727,61 @@ async def test_archive_container_stop_and_cancel_keep_login_and_other_containers
         webui_file.parent.mkdir()
         webui_file.write_text(
             json.dumps(
-                {"token": "saved-webui-token", "autoLoginAccount": "123456", "enable2FA": True}
+                {
+                    "port": 6199 + index,
+                    "token": "saved-webui-token",
+                    "autoLoginAccount": "123456",
+                    "enable2FA": True,
+                }
             ),
             encoding="utf-8",
         )
+        options = {
+            "http_url": f"http://127.0.0.1:{39999 - index}",
+            "bot_url": "http://127.0.0.1:18789/bot/message",
+        }
         if instance_id == "normal":
-            result = await provisioner.start(instance_id, {"port": 39999 - index})
+            result = await provisioner.start(instance_id, options)
+            assert result.endpoint == "http://127.0.0.1:39999"
             assert result.status == "starting"
             assert base64.b64decode(await provisioner.qr(instance_id)).startswith(b"\x89PNG")
+            assert requested_webui_ports[-1] == 6199
             # A late WebUI restart must invalidate the old login credential.
             active_webui_port += 1
             announce_port(target / "napcat.log")
+            # A busy QQ startup can emit more than a log-tail window before
+            # the next QR poll; its listener announcement still belongs to
+            # this launch and must not be lost.
+            with (target / "napcat.log").open("ab") as handle:
+                handle.write(b"QQ startup output\n" * 5000)
             assert base64.b64decode(await provisioner.qr(instance_id)).startswith(b"\x89PNG")
+            logged_in = True
+            assert await provisioner.qr(instance_id) == "__MAILFLOW_LOGGED_IN__"
+            assert (await provisioner.status(instance_id)).status == "running"
             # After a host crash, the foreground Docker client is gone but its
             # container may remain. Recover by persisted Docker ownership.
             provisioner = NapCatProvisioner()
-            monkeypatch.setattr(provisioner, "ensure_bridge", bridge)
             monkeypatch.setattr(provisioner, "_wait_http_port", port_ready)
-            result = await provisioner.start(instance_id, {"port": 39999 - index})
+            logged_in = False
+            result = await provisioner.start(instance_id, options)
+            assert result.endpoint == "http://127.0.0.1:39999"
             assert result.status == "starting"
             assert base64.b64decode(await provisioner.qr(instance_id)).startswith(b"\x89PNG")
+            logged_in = True
+            assert await provisioner.qr(instance_id) == "__MAILFLOW_LOGGED_IN__"
+            state = await provisioner.status(instance_id)
+            assert state.status == "running" and state.endpoint == options["http_url"]
+            active_bridge = await provisioner.ensure_bridge(instance_id, options)
+            assert isinstance(active_bridge, Bridge) and active_bridge.running
+            assert active_bridge.onebot_url == state.endpoint
+            account = json.loads((target / "config/onebot11_123456.json").read_text("utf-8"))
+            assert account["network"]["httpServers"][0]["port"] == 39999
+            assert account["network"]["httpClients"][0]["url"] == active_bridge.url
             await provisioner.stop(instance_id)
             await provisioner.stop(instance_id)
         else:
             cancel_boot = True
-            task = asyncio.create_task(provisioner.start(instance_id, {"port": 39999 - index}))
+            task = asyncio.create_task(provisioner.start(instance_id, options))
             await asyncio.wait_for(waiting.wait(), timeout=3)
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
@@ -689,7 +792,7 @@ async def test_archive_container_stop_and_cancel_keep_login_and_other_containers
         assert webui["autoLoginAccount"] == "123456" and webui["enable2FA"] is True
         config = json.loads((target / "config" / "onebot11.json").read_text("utf-8"))
         assert config["network"]["httpServers"][0]["host"] == "127.0.0.1"
-        assert config["network"]["httpClients"][0]["url"].endswith(":18321/onebot/event")
+        assert config["network"]["httpClients"][0]["url"].endswith("/onebot/event")
         assert containers == {"mailflow-napcat-unrelated": "other-owner"}
     assert len(commands) == 3
     for command in commands:

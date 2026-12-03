@@ -431,10 +431,17 @@ class GatewayGuideModal(ModalScreen[dict[str, Any] | None]):
                 instance = await self._provision_with_progress(service, provider)
             finally:
                 self._show_progress(False)
-            self._log("INFO", self._t("tui.bots_guide_running", endpoint=instance.endpoint))
-            self._set_status(
-                self._t("tui.bots_guide_running", endpoint=instance.endpoint), "$ctp-green"
-            )
+            login_endpoint = str(instance.extra.get("webui_endpoint") or "")
+            if login_endpoint:
+                message = self._t(
+                    "tui.bots_guide_login_endpoints",
+                    login_endpoint=login_endpoint,
+                    endpoint=instance.endpoint,
+                )
+            else:
+                message = self._t("tui.bots_guide_running", endpoint=instance.endpoint)
+            self._log("INFO", message)
+            self._set_status(message, "$ctp-green")
             # 3. QR login loop (NapCat); the result is set now
             # so the Done button (or the manual 'I'm logged in' button)
             # can finish the flow even before automatic detection fires
@@ -734,6 +741,13 @@ class GatewayGuideModal(ModalScreen[dict[str, Any] | None]):
         while time.monotonic() < deadline:
             try:
                 state = await self._service.gateway_check(self._provider, self._instance_id)
+                if state.endpoint and state.endpoint != endpoint:
+                    endpoint = state.endpoint
+                    if self._result is not None:
+                        self._result["endpoint"] = endpoint
+                    self._log(
+                        "INFO", self._t("tui.bots_guide_endpoint_checking", endpoint=endpoint)
+                    )
                 if state.error:
                     self._endpoint_error = gateway_error_detail(
                         self._service,

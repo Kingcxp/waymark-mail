@@ -113,6 +113,7 @@ class GatewayManager:
         self._supervise_tasks: dict[str, asyncio.Task[Any]] = {}
         self._stop_event = asyncio.Event()
         self._lifecycle_lock = asyncio.Lock()
+        self._instance_index_lock = asyncio.Lock()
         self._running = False
         self._stopped_keys: set[str] = set()
         self._operation_locks: dict[str, asyncio.Lock] = {}
@@ -200,6 +201,15 @@ class GatewayManager:
             f"{_PREF_PREFIX}{instance.provider}.{instance.instance_id}",
             instance.model_dump_json(),
         )
+        # Failed or interrupted setup is still an instance the user can retry.
+        # Index it before a successful start, and serialize concurrent additions.
+        async with self._instance_index_lock:
+            key = f"{_PREF_PREFIX}{instance.provider}.ids"
+            raw = await self._storage.get_preference(key) or ""
+            ids = [item.strip() for item in raw.split(",") if item.strip()]
+            if instance.instance_id not in ids:
+                ids.append(instance.instance_id)
+                await self._storage.set_preference(key, ",".join(ids))
 
     async def instances(self) -> list[GatewayInstance]:
         """Every known instance, newest first."""
@@ -382,13 +392,16 @@ class GatewayManager:
         # preferences are keyed `gateway.instance.<provider>.<instance>` and
         # provisioners record their instance ids in a list pref
         for provider in self.providers():
-            raw = await self._storage.get_preference(f"{_PREF_PREFIX}{provider}.ids")
-            if not raw:
-                continue
-            for instance_id in raw.split(","):
-                instance_id = instance_id.strip()
-                if not instance_id:
-                    continue
+            raw = await self._storage.get_preference(f"{_PREF_PREFIX}{provider}.ids") or ""
+            ids = {item.strip() for item in raw.split(",") if item.strip()}
+            # Recover older failed setups that saved their state but never
+            # reached the successful-start code that used to index them.
+            ids.update(
+                entry.notifier_id
+                for entry in self._config.notifiers
+                if entry.options.get("gateway") == provider
+            )
+            for instance_id in sorted(ids):
                 instance = await self._load_state(provider, instance_id)
                 if instance is not None:
                     found.append(instance)
@@ -920,12 +933,6 @@ class GatewayManager:
         running = running.model_copy(update={"extra": {**instance.extra, **running.extra}})
         self._instances[key] = running
         await self._save_state(running)
-        # record the instance id in the provider's list for restart scanning
-        raw = await self._storage.get_preference(f"{_PREF_PREFIX}{provider}.ids") or ""
-        ids = [i for i in raw.split(",") if i.strip()] if raw else []
-        if instance_id not in ids:
-            ids.append(instance_id)
-            await self._storage.set_preference(f"{_PREF_PREFIX}{provider}.ids", ",".join(ids))
         progress.finish()
         # supervise while running
         self._supervise_tasks[key] = asyncio.create_task(

@@ -10,10 +10,11 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from mailflow.contracts import GatewayInstance
 from mailflow.i18n import I18n
 from mailflow_tui.notifications import NotificationsPane
 from rich.cells import cell_len
-from textual.widgets import Button, Static
+from textual.widgets import Button, RichLog, Static
 
 from mailflow_test_support.tui import ThemedApp as App
 from mailflow_test_support.ui import until
@@ -41,7 +42,6 @@ async def test_existing_gateway_menu_reuses_or_reinstalls_the_same_instance(
     reinstall: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from mailflow.config import MailFlowConfig, NotifierConfig
-    from mailflow.contracts import GatewayInstance
     from mailflow.domain import Urgency
     from mailflow.registry import PluginRegistrar
     from mailflow_tui.confirm import ConfirmModal
@@ -85,7 +85,13 @@ async def test_existing_gateway_menu_reuses_or_reinstalls_the_same_instance(
 
         async def start(self, instance_id: str, options: dict[str, Any]) -> GatewayInstance:
             started.append(instance_id)
-            return await self.status(instance_id)
+            state = await self.status(instance_id)
+            return state.model_copy(
+                update={
+                    "endpoint": "http://starting",
+                    "extra": {"webui_endpoint": "http://127.0.0.1:6426"},
+                }
+            )
 
         async def status(self, instance_id: str) -> GatewayInstance:
             return GatewayInstance(
@@ -101,6 +107,17 @@ async def test_existing_gateway_menu_reuses_or_reinstalls_the_same_instance(
     PluginRegistrar(service.registry, service.config, "test").add_gateway_provisioner(
         "napcat", ExistingGateway
     )
+    if not reinstall:
+        # The installation survives while an older notifier has lost its
+        # gateway field. Stopping/restarting the service must not hide re-login.
+        await service.gateway_provision(
+            "napcat", "existing-qq", dict(entry.options), install=False, autostart=False
+        )
+        await service.gateway_shutdown("napcat", "existing-qq")
+        await service.gateways.stop()
+        entry.options.pop("gateway")
+        await service.gateways.start()
+        started.clear()
     pane = NotificationsPane(service)
 
     class Host(App[None]):
@@ -140,6 +157,11 @@ async def test_existing_gateway_menu_reuses_or_reinstalls_the_same_instance(
             instance = service.gateways.instance("napcat", "existing-qq")
             assert instance is not None and "_reinstall" not in instance.extra["options"]
             assert "_confirm_docker_setup" not in instance.extra["options"]
+            visible_log = "\n".join(
+                line.text for line in guide.query_one("#guide-log", RichLog).lines
+            )
+            assert "http://127.0.0.1:6426" in visible_log
+            assert "http://starting" in visible_log and "http://fake" in visible_log
             for width, height in ((120, 40), (80, 24), (60, 24)):
                 await pilot.resize_terminal(width, height)
                 buttons = list(guide.query_one("#guide-actions").query(Button))
@@ -176,9 +198,9 @@ async def test_existing_gateway_menu_reuses_or_reinstalls_the_same_instance(
                     in str(pane.query_one("#notifications-status", Static).render())
                 ),
             )
-            assert [notifier.model_dump() for notifier in service.config.notifiers] == [
-                entry.model_dump()
-            ]
+            expected = entry.model_dump()
+            expected["options"]["gateway"] = "napcat"
+            assert [notifier.model_dump() for notifier in service.config.notifiers] == [expected]
     finally:
         await service.gateways.stop()
 
@@ -217,7 +239,12 @@ async def test_docker_setup_confirmation_password_and_qr_can_be_cancelled(
                 password = await asyncio.to_thread(options["_ask_sudo_password"])
                 assert password == "private-password" and password not in str(options)
                 self.started = True
-                return SimpleNamespace(endpoint="http://fake-endpoint")
+                return GatewayInstance(
+                    provider=provider,
+                    instance_id=instance_id,
+                    status="starting",
+                    endpoint="http://fake-endpoint",
+                )
 
             def progress(self, provider: str, instance_id: str) -> None:
                 return None
@@ -365,7 +392,12 @@ async def test_failed_guide_cannot_save_and_can_be_cancelled(
                 raise GatewaySetupError(
                     "gateway.napcat_docker_installing_failed", detail=diagnostic
                 )
-            return SimpleNamespace(endpoint="http://fake-endpoint")
+            return GatewayInstance(
+                provider=str(args[0]),
+                instance_id=str(args[1]),
+                status="starting",
+                endpoint="http://fake-endpoint",
+            )
 
         def progress(self, provider: str, instance_id: str) -> None:
             return None
@@ -375,7 +407,13 @@ async def test_failed_guide_cannot_save_and_can_be_cancelled(
 
         async def gateway_check(self, provider: str, instance_id: str) -> Any:
             clock.now += 31.0
-            return SimpleNamespace(status="starting", extra={"logged_in": False}, error="")
+            return GatewayInstance(
+                provider=provider,
+                instance_id=instance_id,
+                status="starting",
+                extra={"logged_in": False},
+                endpoint="http://fake-endpoint",
+            )
 
         async def gateway_shutdown(self, provider: str, instance_id: str) -> None:
             self.shutdowns.append((provider, instance_id))

@@ -62,7 +62,11 @@ class NotifierProbe:
                 token = str(options.get("access_token", ""))
                 if token:
                     onebot_headers["Authorization"] = f"Bearer {token}"
-                async with httpx.AsyncClient(timeout=8.0) as client:
+                async with httpx.AsyncClient(
+                    timeout=8.0,
+                    trust_env=httpx.URL(url).host
+                    not in {"127.0.0.1", "localhost", "::1", "0.0.0.0"},
+                ) as client:
                     response = await client.post(
                         f"{url}/get_login_info", json={}, headers=onebot_headers
                     )
@@ -417,7 +421,7 @@ class NotificationsPane(Vertical):
             if entry.provider == "console":
                 choices.append((self._service.t("console.open_console"), "notif-console"))
             gateway = entry.options.get("gateway") or self._gateway_for(
-                self._service, entry.provider
+                self._service, entry.provider, entry.notifier_id
             )
             if gateway in self._service.gateway_providers():
                 choices.append((self._service.t("tui.notif_relogin"), "notif-relogin"))
@@ -660,7 +664,7 @@ class NotificationsPane(Vertical):
         # the bot protocol, not a gateway
         gateway = str((entry.options or {}).get("gateway") or "")
         if gateway not in self._service.gateway_providers():
-            gateway = self._gateway_for(self._service, provider) or ""
+            gateway = self._gateway_for(self._service, provider, entry.notifier_id) or ""
         if gateway not in self._service.gateway_providers():
             self.query_one("#notifications-status", Static).update(
                 f"[$ctp-yellow]{self._service.t('tui.notif_relogin_manual')}[/$ctp-yellow]"
@@ -692,6 +696,9 @@ class NotificationsPane(Vertical):
         from mailflow_tui.settings import EntryFormScreen
 
         values = self._service.config.notifiers[index].model_dump()
+        gateway = self._gateway_for(self._service, values["provider"], values["notifier_id"])
+        if gateway and not values["options"].get("gateway"):
+            values["options"]["gateway"] = gateway
         self.app.push_screen(  # pyright: ignore[reportUnknownMemberType]
             EntryFormScreen(
                 self._service,
@@ -757,11 +764,23 @@ class NotificationsPane(Vertical):
         return True
 
     @staticmethod
-    def _gateway_for(service: MailFlowService, provider: str) -> str | None:
+    def _gateway_for(
+        service: MailFlowService, provider: str, instance_id: str | None = None
+    ) -> str | None:
         """The gateway provisioner id backing a notifier provider
         (napcat). None when manual-only."""
         if provider in service.gateway_providers():
             return provider
+        # Older saved OneBot entries can lack options.gateway. A recorded
+        # NapCat instance with the same ID still owns its installation, even
+        # when it is stopped or failed; manual OneBot connections stay manual.
+        if (
+            provider == "onebot"
+            and instance_id
+            and "napcat" in service.gateway_providers()
+            and service.gateways.instance("napcat", instance_id) is not None
+        ):
+            return "napcat"
         return None
 
     @staticmethod
@@ -841,8 +860,7 @@ class NotificationsPane(Vertical):
             return
         entry = self._service.config.notifiers[index]
         gateway = self._gateway_from_options(dict(entry.options))
-        if entry.provider in self._service.gateway_providers():
-            gateway = gateway or entry.provider
+        gateway = gateway or self._gateway_for(self._service, entry.provider, entry.notifier_id)
         if gateway:
             try:
                 await self._service.gateway_shutdown(gateway, entry.notifier_id)

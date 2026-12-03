@@ -33,6 +33,12 @@ class OneBotNotifier(ImageNotifier):
 
     def __init__(self, config: NotifierConfig) -> None:
         self._url = str(config.options.get("http_url", "")).rstrip("/")
+        self._trust_env = httpx.URL(self._url).host not in {
+            "127.0.0.1",
+            "localhost",
+            "::1",
+            "0.0.0.0",
+        }
         self._token = str(config.options.get("access_token", ""))
         raw_targets: list[Any] = targets_of(config)
         self._targets: list[tuple[str, str]] = []
@@ -80,7 +86,7 @@ class OneBotNotifier(ImageNotifier):
             "name": file.filename,
         }
         headers = {"Authorization": f"Bearer {self._token}"} if self._token else {}
-        async with httpx.AsyncClient(timeout=30) as client:
+        async with httpx.AsyncClient(timeout=30, trust_env=self._trust_env) as client:
             response = await client.post(f"{self._url}/{operation}", json=payload, headers=headers)
             check_http_response(response)
 
@@ -109,7 +115,7 @@ class OneBotNotifier(ImageNotifier):
             if kind == "user"
             else {"group_id": int(identifier), "message": text}
         )
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with httpx.AsyncClient(timeout=15.0, trust_env=self._trust_env) as client:
             resp = await client.post(endpoint, json=payload, headers=headers)
             check_http_response(resp)
 

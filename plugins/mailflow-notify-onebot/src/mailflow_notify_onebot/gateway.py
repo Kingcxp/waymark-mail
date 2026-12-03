@@ -556,7 +556,7 @@ class _OneBotEventBridge(OwnedListener):
             if reply_id:
                 quote = {"message_id": reply_id, "text": ""}
                 try:
-                    async with httpx.AsyncClient(timeout=10.0) as client:
+                    async with httpx.AsyncClient(timeout=10.0, trust_env=False) as client:
                         response = await client.post(
                             self._onebot_url + "/get_msg",
                             json={"message_id": int(reply_id)},
@@ -604,7 +604,7 @@ class _OneBotEventBridge(OwnedListener):
             try:
                 url = str(data.get("url") or "")
                 if not url:
-                    async with httpx.AsyncClient(timeout=15.0) as client:
+                    async with httpx.AsyncClient(timeout=15.0, trust_env=False) as client:
                         headers = {"Authorization": "Bearer " + self._token} if self._token else {}
                         response = await client.post(
                             self._onebot_url + "/get_file",
@@ -662,7 +662,7 @@ class _OneBotEventBridge(OwnedListener):
             if message_type == "group"
             else {"user_id": int(user_id), "message": reply}
         )
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with httpx.AsyncClient(timeout=15.0, trust_env=False) as client:
             try:
                 resp = await client.post(endpoint, json=payload, headers=headers)
                 resp.raise_for_status()
@@ -719,7 +719,7 @@ class _OneBotEventBridge(OwnedListener):
             if message_type == "group"
             else {"user_id": int(user_id), "messages": nodes}
         )
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with httpx.AsyncClient(timeout=15.0, trust_env=False) as client:
             try:
                 resp = await client.post(endpoint, json=payload, headers=headers)
                 if resp.status_code < 400:
@@ -839,7 +839,7 @@ class NapCatProvisioner(GatewayFiles):
 
     async def _probe_uin(self, instance_id: str) -> str:
         """The logged-in QQ number via get_login_info, or '' if not up."""
-        async with httpx.AsyncClient(timeout=2.0) as client:
+        async with httpx.AsyncClient(timeout=2.0, trust_env=False) as client:
             try:
                 token = self._tokens.get(instance_id, "")
                 headers = {"Authorization": f"Bearer {token}"} if token else {}
@@ -1006,7 +1006,7 @@ class NapCatProvisioner(GatewayFiles):
         deadline = asyncio.get_running_loop().time() + wait_seconds
         while asyncio.get_running_loop().time() < deadline:
             try:
-                async with httpx.AsyncClient(timeout=3.0) as client:
+                async with httpx.AsyncClient(timeout=3.0, trust_env=False) as client:
                     token = self._tokens.get(instance_id, "")
                     headers = {"Authorization": f"Bearer {token}"} if token else {}
                     response = await client.post(f"{url}/get_login_info", headers=headers)
@@ -1040,7 +1040,7 @@ class NapCatProvisioner(GatewayFiles):
         deadline = asyncio.get_running_loop().time() + wait_seconds
         while asyncio.get_running_loop().time() < deadline:
             try:
-                async with httpx.AsyncClient(timeout=2.0) as client:
+                async with httpx.AsyncClient(timeout=2.0, trust_env=False) as client:
                     response = await client.get(url)
                 if response.status_code < 500:
                     return True
@@ -1363,7 +1363,17 @@ class NapCatProvisioner(GatewayFiles):
         else:
             entry_path = await asyncio.to_thread(self._find_entry, run_target, instance_id)
         target = run_target
-        port = int(options.get("port") or self._port_for(instance_id))
+        # The notifier saves the managed OneBot address as http_url. Older
+        # installations may not have port metadata; relogin must keep that
+        # address instead of silently deriving a different port from the ID.
+        configured_url = httpx.URL(str(options.get("http_url") or ""))
+        saved_port = (
+            configured_url.port
+            if configured_url.scheme == "http"
+            and configured_url.host in {"127.0.0.1", "localhost", "0.0.0.0"}
+            else None
+        )
+        port = int(options.get("port") or saved_port or self._port_for(instance_id))
         # local chat-command bridge: NapCat posts message events here, we
         # forward them to the injected bot_server endpoint (bot_url) and
         # send the reply back through the OneBot HTTP API — the notifier's
@@ -1377,6 +1387,7 @@ class NapCatProvisioner(GatewayFiles):
         # user can clean it up instead of chasing a phantom login.
         managed = self._processes.get(instance_id)
         if managed is not None and managed.poll() is None:
+            port = self._port_for(instance_id)
             logged_in = await self._wait_http(instance_id, wait_seconds=1.0)
             logger.info("napcat %s: reusing running gateway on :%d", instance_id, port)
             return GatewayInstance(
@@ -1408,20 +1419,23 @@ class NapCatProvisioner(GatewayFiles):
             raise RuntimeError(
                 f"napcat {instance_id}: port {port} is still in use by an unmanaged process"
             )
-        port = allocate_port(target, "http_port", port, explicit=bool(options.get("port")))
+        port = allocate_port(
+            target, "http_port", port, explicit=bool(options.get("port") or saved_port)
+        )
+        webui_config = self._webui_config(instance_id)
         webui_port = allocate_port(
             target,
             "webui_port",
             int(
                 options.get("webui_port")
                 or read_metadata(target).get("webui_port")
+                or webui_config.get("port")
                 or (_WEBUI_PORT + (port - _BASE_PORT) % 900)
             ),
             explicit=bool(options.get("webui_port")),
         )
         webui_file = target / "config" / "webui.json"
         webui_file.parent.mkdir(parents=True, exist_ok=True)
-        webui_config = self._webui_config(instance_id)
         webui_config.update(host="127.0.0.1", port=webui_port)
         if not webui_config.get("token"):
             webui_config["token"] = secrets.token_urlsafe(24)
@@ -1445,6 +1459,9 @@ class NapCatProvisioner(GatewayFiles):
         env = dict(options.get("env") or {})
         env.setdefault("NAPCAT_UID", instance_id)
         env.setdefault("NAPCAT_PORT", str(port))
+        # NapCat gives this variable priority over webui.json, including
+        # defaults supplied by the Docker image or inherited from the host.
+        env["NAPCAT_WEBUI_PREFERRED_PORT"] = str(webui_port)
         # NapCat writes its login QR to <workdir>/cache/qrcode.png; pin the
         # workdir to the instance data dir so qr() can find and refresh it
         env["NAPCAT_WORKDIR"] = str(data_dir.resolve())
@@ -1463,7 +1480,12 @@ class NapCatProvisioner(GatewayFiles):
         docker_command: list[str] = []
         if docker_launch is not None:
             docker_command = docker_launch.command(
-                image, self._uins.get(instance_id, ""), dict(options.get("env") or {})
+                image,
+                self._uins.get(instance_id, ""),
+                {
+                    **dict(options.get("env") or {}),
+                    "NAPCAT_WEBUI_PREFERRED_PORT": str(webui_port),
+                },
             )
             self._docker_runs[instance_id] = docker_launch
 
@@ -1603,7 +1625,11 @@ class NapCatProvisioner(GatewayFiles):
             instance_id=instance_id,
             status="starting",
             endpoint=endpoint,
-            extra={"port": port, "pid": process.pid},
+            extra={
+                "port": port,
+                "pid": process.pid,
+                "webui_endpoint": f"http://127.0.0.1:{webui_port}",
+            },
         )
 
     def _terminate(self, instance_id: str) -> None:
@@ -1703,24 +1729,38 @@ class NapCatProvisioner(GatewayFiles):
         if offset is None or process is None:
             return
 
-        def read_port() -> int | None:
+        def read_port() -> tuple[int | None, int]:
             try:
                 with (_instance_dir(instance_id) / "napcat.log").open("rb") as handle:
                     end = handle.seek(0, os.SEEK_END)
-                    handle.seek(max(offset, end - 65536))
-                    output = handle.read(65536).decode("utf-8", errors="replace")
+                    start = offset if offset <= end else 0
+                    handle.seek(start)
+                    port = None
+                    tail = b""
+                    # Read new output in chunks rather than dropping all but
+                    # the last 64 KiB. QQ startup output can otherwise hide
+                    # the only announcement of a changed listening port.
+                    while chunk := handle.read(min(65536, end - handle.tell())):
+                        output = tail + chunk
+                        matches = re.findall(
+                            rb"\[WebUi\] WebUi User Panel Url: http://(?:127\.0\.0\.1|localhost):"
+                            rb"(\d{1,5})/webui(?:[?\s]|$)",
+                            output,
+                        )
+                        if matches:
+                            port = int(matches[-1])
+                        tail = output[-512:]
+                    # Re-read a short overlap for a URL split between polls.
+                    return port, max(start, handle.tell() - len(tail))
             except OSError:
-                return None
-            matches = re.findall(
-                r"\[WebUi\] WebUi User Panel Url: http://(?:127\.0\.0\.1|localhost):"
-                r"(\d{1,5})/webui(?:[?\s]|$)",
-                output,
-            )
-            return int(matches[-1]) if matches else None
+                return None, offset
 
-        port = await asyncio.to_thread(read_port)
-        if process is not self._processes.get(instance_id):
+        port, next_offset = await asyncio.to_thread(read_port)
+        if process is not self._processes.get(instance_id) or offset != self._webui_log_offsets.get(
+            instance_id
+        ):
             return
+        self._webui_log_offsets[instance_id] = next_offset
         if port is not None and 0 < port <= 65535 and port != self._webui_ports.get(instance_id):
             self._webui_ports[instance_id] = port
             self._webui_credentials.pop(instance_id, None)

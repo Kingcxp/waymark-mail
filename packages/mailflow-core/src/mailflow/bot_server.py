@@ -273,7 +273,10 @@ async def command_replies(url: str, payload: dict[str, Any]) -> AsyncIterator[Co
     """Read command progress without imposing a platform timeout on a local job."""
     try:
         async with (
-            httpx.AsyncClient(timeout=httpx.Timeout(10.0, read=None)) as client,
+            httpx.AsyncClient(
+                timeout=httpx.Timeout(10.0, read=None),
+                trust_env=httpx.URL(url).host not in {"127.0.0.1", "localhost", "::1", "0.0.0.0"},
+            ) as client,
             client.stream("POST", url, json={**payload, "stream": True}) as response,
         ):
             response.raise_for_status()
