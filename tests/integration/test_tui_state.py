@@ -1435,11 +1435,15 @@ async def test_console_chat_keeps_work_and_input_across_tabs_and_language(host: 
             prompt.value = "Keep this unfinished draft"
             pane.run_worker(pane._run_conversation_action("search"))
             await until(pilot, lambda: isinstance(app.screen, ConsoleSearchScreen))
+            await pilot.pause()
             search = app.screen
             search.query_one("#console-search-text", Input).value = "incoming notification"
             await pilot.click(search.query_one("#console-search-run", Button))
             await until(pilot, lambda: search.query_one(DataTable).row_count == 1)
-            await pilot.click(search.query_one("#console-search-quote", Button))
+            # Result highlighting expands the preview and moves the footer.
+            # Click its displayed position after that layout has completed.
+            await pilot.pause()
+            assert await pilot.click(search.query_one("#console-search-quote", Button))
             await until(pilot, lambda: not isinstance(app.screen, ConsoleSearchScreen))
             assert prompt.value == "Keep this unfinished draft"
             assert pane.view.quote is not None

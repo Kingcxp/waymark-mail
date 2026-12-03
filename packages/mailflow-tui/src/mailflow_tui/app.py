@@ -4271,7 +4271,9 @@ class LogsPane(Vertical):
                     variant="primary",
                 )
         yield Static("", id="logs-search-status")
-        yield RichLog(id="log-view", wrap=True, highlight=False, max_lines=self._MAX_LINES)
+        yield RichLog(
+            id="log-view", wrap=True, highlight=False, max_lines=self._MAX_LINES, auto_scroll=False
+        )
 
     async def on_mount(self) -> None:
         self.run_worker(
@@ -4334,7 +4336,6 @@ class LogsPane(Vertical):
             event.stop()
             self._follow_logs = True
             log_view = self.query_one("#log-view", RichLog)
-            log_view.auto_scroll = True
             log_view.scroll_end(animate=False, immediate=True)
             self._sync_follow_button()
             return
@@ -4420,6 +4421,8 @@ class LogsPane(Vertical):
         finally:
             pending, self._pending_log_lines = self._pending_log_lines, None
             self._append_new_lines(pending or [], preserve_follow=True)
+        if self._follow_logs:
+            log_view.scroll_end(animate=False, immediate=True)
 
     async def render_logs(self, generation: int | None = None) -> None:
         async with self._log_render_lock:
@@ -4442,9 +4445,6 @@ class LogsPane(Vertical):
         log_view = self.query_one_optional("#log-view", RichLog)
         if log_view is None:
             return
-        offset = log_view.scroll_y
-        follow = self._follow_logs
-        log_view.auto_scroll = follow
         self._pending_log_lines = []
         try:
             rendered: list[Any] = []
@@ -4458,6 +4458,11 @@ class LogsPane(Vertical):
                         return
             if generation != self._log_filter_generation:
                 return
+            # Filtering yields while scanning. Read the current position only
+            # when replacing the view, so a scroll during that work wins.
+            offset = log_view.scroll_y
+            follow = log_view.is_vertical_scroll_end if log_view.lines else self._follow_logs
+            self._follow_logs = follow
             log_view.clear()
             for index, line in enumerate(rendered, start=1):
                 log_view.write(line)
@@ -4469,7 +4474,9 @@ class LogsPane(Vertical):
         finally:
             pending, self._pending_log_lines = self._pending_log_lines, None
             self._append_new_lines(pending or [], preserve_follow=True)
-        if not follow:
+        if follow:
+            log_view.scroll_end(animate=False, immediate=True)
+        else:
             log_view.call_after_refresh(
                 lambda: log_view.scroll_to(y=offset, animate=False, force=True)
             )
@@ -4534,7 +4541,6 @@ class LogsPane(Vertical):
             return  # detached: on remount, render_logs rebuilds cleanly
         if not preserve_follow and log_view.lines:
             self._follow_logs = log_view.is_vertical_scroll_end
-        log_view.auto_scroll = self._follow_logs
         self._sync_follow_button()
         for line in new_lines:
             text = self._line_to_text(line)
@@ -4543,6 +4549,10 @@ class LogsPane(Vertical):
             log_view.write(text)
             self._rendered_logs.append(text)
         self._rendered_logs = self._rendered_logs[-self._MAX_LINES :]
+        # Scroll once per batch, before processing more user input. Per-line
+        # deferred scrolls can otherwise undo a subsequent scroll up.
+        if self._follow_logs:
+            log_view.scroll_end(animate=False, immediate=True)
 
     def _schedule_log_filter(self) -> None:
         self._log_filter_generation += 1
