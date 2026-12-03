@@ -131,6 +131,7 @@ async def test_tui_instances_preserve_screen_across_detach_reconnect_and_takeove
     from mailflow_tui.sessions import (
         SessionError,
         SessionInfo,
+        attach_instance,
         connect,
         find_instance,
         list_instances,
@@ -173,6 +174,106 @@ async def test_tui_instances_preserve_screen_across_detach_reconnect_and_takeove
         with pytest.raises(SessionError, match=r"sessions\.auth_failed"):
             await request(dataclasses.replace(info, token="wrong"), "stop")
         assert (await request(info, "status"))["state"] == "detached"
+
+        # A local terminal failure must release the attachment, not leave the
+        # running host occupied by a frontend that never displayed its UI.
+        from textual.app import App
+        from textual.driver import Driver
+
+        for failure_stage in ("constructor", "start"):
+
+            class BrokenTerminal(Driver):
+                def __init__(self, app: App[None], *, stage: str = failure_stage) -> None:
+                    if stage == "constructor":
+                        raise OSError("terminal unavailable")
+                    super().__init__(app)
+
+                def start_application_mode(self) -> None:
+                    raise OSError("terminal unavailable")
+
+                def stop_application_mode(self) -> None:
+                    pass
+
+                def write(self, data: str) -> None:
+                    pass
+
+                def disable_input(self) -> None:
+                    pass
+
+                def close(self) -> None:
+                    pass
+
+            def terminal_driver(
+                _app: App[None], driver: type[Driver] = BrokenTerminal
+            ) -> type[Driver]:
+                return driver
+
+            with monkeypatch.context() as patch:
+                patch.setattr("mailflow_tui.sessions.has_terminal", lambda: True)
+                patch.setattr(App, "get_driver_class", terminal_driver)
+                with pytest.raises(SessionError) as failure:
+                    await attach_instance(info)
+                assert failure.value.key == "sessions.terminal_failed"
+                assert failure.value.params["log"] == str(info.log)
+            async with asyncio.timeout(3):
+                while (await request(info, "status"))["state"] != "detached":  # noqa: ASYNC110 -- observe another process
+                    await asyncio.sleep(0.01)
+        assert info.token not in info.log.read_text(encoding="utf-8")
+
+        if os.name == "posix":
+            import pty
+            import select
+            import time
+
+            # Exercise the real foreground entry point and Linux terminal driver,
+            # not just the socket protocol used by the other session assertions.
+            master, slave = pty.openpty()
+            frontend = await asyncio.to_thread(
+                subprocess.Popen,
+                [
+                    sys.executable,
+                    "-X",
+                    "utf8",
+                    "-B",
+                    "-m",
+                    "waymark_mail",
+                    "tui",
+                    "--config",
+                    str(cli_config),
+                ],
+                cwd=cli_config.parent,
+                env={**os.environ, "COLUMNS": "120", "LINES": "40"},
+                stdin=slave,
+                stdout=slave,
+                stderr=slave,
+                start_new_session=True,
+            )
+            os.close(slave)
+
+            def wait_for_interface() -> None:
+                output = bytearray()
+                deadline = time.monotonic() + 30
+                while time.monotonic() < deadline:
+                    if not select.select([master], [], [], 0.2)[0]:
+                        continue
+                    try:
+                        output.extend(os.read(master, 65536))
+                    except OSError:
+                        break
+                    if b"Choose your color theme" in output:
+                        return
+                raise AssertionError(output.decode("utf-8", errors="replace"))
+
+            try:
+                await asyncio.to_thread(wait_for_interface)
+                assert (await request(info, "status"))["state"] == "attached"
+                await request(info, "detach")
+                assert await asyncio.to_thread(frontend.wait, timeout=10) == 0
+            finally:
+                if frontend.poll() is None:
+                    frontend.terminate()
+                    await asyncio.to_thread(frontend.wait, timeout=10)
+                os.close(master)
 
         reader, writer, _ = await connect(info, "attach")
         attached.append(writer)

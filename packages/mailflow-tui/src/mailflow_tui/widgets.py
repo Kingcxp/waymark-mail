@@ -1,18 +1,7 @@
-"""Select subclass that survives Textual's mount/remount races.
+"""Shared controls, including Select updates safe during mount and teardown.
 
-Two crash paths in upstream ``Select`` (both still unguarded in Textual
-main) hit the same query: ``SelectCurrent.update()`` asks for its internal
-``#label`` child and raises ``NoMatches`` when it is missing.
-
-1. Mount order: ``Select._on_mount`` applies the initial value; on slow
-   runners ``SelectCurrent``'s children may not be composed yet.
-2. Remount teardown: the reactive ``value`` watcher can run on a refresh
-   cycle AFTER the pane holding the Select was detached (language-switch
-   remount), so the label is gone by the time the watcher fires.
-
-``SafeSelect`` defers the initial application and replicates the watcher
-body minus the crash; losing a label update on a detached Select is
-harmless because the widget's display is irrelevant once removed.
+SafeSelect retains the latest options and value even while its label or
+overlay is unavailable. Only rendering waits for the child widgets.
 """
 
 from __future__ import annotations
@@ -74,14 +63,6 @@ class ContentDialog(VerticalScroll):
         self.set_class(self.screen.size.height < 30, "short-dialog")
 
 
-def _label_ready(select: Select[object]) -> bool:
-    """Whether the Select's current-value label finished composing."""
-    try:
-        return bool(select.query("SelectCurrent #label"))
-    except QueryError:
-        return False
-
-
 class StateButton(Button):
     """A compact boolean editor with an explicit, translated state."""
 
@@ -139,14 +120,23 @@ class SafeSelect(Select[object]):  # pyright: ignore[reportUnsafeMultipleInherit
     """A :class:`Select` that never lets its value watcher crash on a
     missing ``#label``; everything else behaves exactly like ``Select``."""
 
+    def _setup_options_renderables(self) -> None:
+        if self.query_one_optional(SelectOverlay) is None:
+            # Mount/teardown can overlap a parent refreshing its options.
+            # Keep the new options; render them when the children are ready.
+            if self.is_attached and not self._closing:
+                self.call_after_refresh(self._setup_options_renderables)
+            return
+        super()._setup_options_renderables()
+        self._render_value(self.value)
+
     def _init_selected_option(self, hint: object = Select.NULL) -> None:
+        if self._closing:
+            return
         if hint == Select.NULL and not self._allow_blank:
             hint = self._options[0][1]
-        if hint != self._value and not _label_ready(self):
-            # still composing: retry on the next frame rather than poking a
-            # half-built SelectCurrent (its update() queries '#label')
-            self.call_after_refresh(self._init_selected_option, hint)
-            return
+        # Update the value immediately. Deferring it can overwrite a newer
+        # selection after the children finish mounting. Rendering is guarded.
         self.value = hint  # pyright: ignore[reportUnknownMemberType]
         # set_options may keep the same value while translating its label.
         # Refresh the label without emitting a second selection change.

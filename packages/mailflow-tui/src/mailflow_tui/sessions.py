@@ -86,13 +86,16 @@ def installed_revision() -> str:
     root = Path(__file__).resolve().parents[4]
     if not (root / ".git").exists():
         return ""
+    creationflags = 0
+    if sys.platform == "win32":
+        creationflags = subprocess.CREATE_NO_WINDOW
     try:
         result = subprocess.run(
             ["git", "-C", str(root), "rev-parse", "--short=12", "HEAD"],
             capture_output=True,
             text=True,
             timeout=2,
-            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            creationflags=creationflags,
         )
         return result.stdout.strip() if result.returncode == 0 else ""
     except (OSError, subprocess.TimeoutExpired):
@@ -439,15 +442,33 @@ async def attach_instance(info: SessionInfo, *, takeover: bool = False) -> str:
         raise SessionError("sessions.terminal_required")
     from mailflow_tui.terminal_theme import terminal_background_mode
 
-    reader, writer, _response = await connect(
-        info,
-        "attach",
-        takeover=takeover,
-        terminal_background=terminal_background_mode(),
-        client_version=__version__,
-        client_revision=await asyncio.to_thread(installed_revision),
-    )
-    result = await attach_terminal(reader, writer)
+    try:
+        reader, writer, _response = await connect(
+            info,
+            "attach",
+            takeover=takeover,
+            terminal_background=terminal_background_mode(),
+            client_version=__version__,
+            client_revision=await asyncio.to_thread(installed_revision),
+        )
+    except (OSError, ValueError, EOFError, TimeoutError) as exc:
+        _log_session(
+            info,
+            f"Terminal connection to 127.0.0.1:{info.port} failed: {type(exc).__name__}: {exc}",
+        )
+        key = (
+            "sessions.start_failed"
+            if not _pid_alive(info.pid)
+            else "sessions.attach_timeout"
+            if isinstance(exc, TimeoutError)
+            else "sessions.attach_failed"
+        )
+        raise SessionError(key, name=info.name, log=str(info.log)) from exc
+    try:
+        result = await attach_terminal(reader, writer)
+    except (OSError, ValueError) as exc:
+        _log_session(info, f"Terminal initialization failed: {type(exc).__name__}: {exc}")
+        raise SessionError("sessions.terminal_failed", name=info.name, log=str(info.log)) from exc
     if result == "stopped":
         await asyncio.to_thread(_wait_for_exit, info.pid, cleanup_complete=True)
     return result
@@ -543,9 +564,6 @@ class SessionHost:
                         return
                     self.detach()
                 self.client = writer
-                terminal_background = hello.get("terminal_background")
-                if terminal_background in {"dark", "light"} and self.app is not None:
-                    self.app.set_terminal_background(terminal_background)
             state = (
                 "stopping"
                 if self.stopping
@@ -565,6 +583,12 @@ class SessionHost:
                 await writer.drain()
             elif command == "attach":
                 assert self.app is not None
+                # Acknowledge the connection before theme/layout work. On slower
+                # machines that work can exceed the client's handshake timeout.
+                await writer.drain()
+                terminal_background = hello.get("terminal_background")
+                if terminal_background in {"dark", "light"}:
+                    self.app.set_terminal_background(terminal_background)
                 self.app.screen.refresh(repaint=True, layout=True)
                 self.app.call_after_refresh(self.app.show_startup_splash)
                 if (

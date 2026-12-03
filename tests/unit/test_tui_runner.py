@@ -177,3 +177,65 @@ def test_instance_metadata_retains_start_version_and_reads_old_records(
     info.save()
     stored = json.loads(info.path.read_text(encoding="utf-8"))
     assert stored["revision"] == "old" and stored["created_at"] == info.created_at
+
+
+async def test_attachment_connects_before_slow_theme_rendering(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+    from types import SimpleNamespace
+    from typing import cast
+
+    from mailflow_tui.sessions import SessionHost, SessionInfo, connect
+
+    monkeypatch.setenv("MAILFLOW_SESSION_DIR", str(tmp_path))
+    info = SessionInfo(
+        id="attach",
+        name="development",
+        config=None,
+        cwd=str(tmp_path),
+        token="private",
+        created_at="2026-12-03T00:00:00+00:00",
+    )
+    received = threading.Event()
+    applied: list[str] = []
+
+    def render_theme(mode: str) -> None:
+        # The client must connect even if rendering occupies the host's loop.
+        assert received.wait(5), "terminal connection waited for theme rendering"
+        applied.append(mode)
+
+    def ignore_refresh(**kwargs: Any) -> None:
+        pass
+
+    def ignore_callback(callback: Any) -> None:
+        pass
+
+    host = SessionHost(info)
+    host.app = cast(
+        Any,
+        SimpleNamespace(
+            set_terminal_background=render_theme,
+            screen=SimpleNamespace(refresh=ignore_refresh),
+            call_after_refresh=ignore_callback,
+            show_startup_splash=lambda: None,
+        ),
+    )
+    host.ready = True
+    await host.start()
+
+    async def frontend() -> None:
+        try:
+            _reader, writer, response = await connect(info, "attach", terminal_background="light")
+            assert response["state"] == "attached"
+            writer.close()
+            await writer.wait_closed()
+        finally:
+            received.set()
+
+    try:
+        await asyncio.to_thread(lambda: asyncio.run(frontend()))
+        assert applied == ["light"]
+    finally:
+        received.set()
+        await host.close()

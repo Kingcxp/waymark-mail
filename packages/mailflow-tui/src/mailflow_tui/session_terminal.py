@@ -126,9 +126,10 @@ async def attach_terminal(reader: asyncio.StreamReader, writer: asyncio.StreamWr
                 send_frame(writer, frame)
             return True
 
-    endpoint = TerminalEndpoint()
-    driver = endpoint.driver_class(endpoint)
+    driver: Driver | None = None
     try:
+        endpoint = TerminalEndpoint()
+        driver = endpoint.driver_class(endpoint)
         driver.start_application_mode()
         size = shutil.get_terminal_size((100, 30))
         send_frame(writer, {"event": "Resize", "size": list(size)})
@@ -144,9 +145,12 @@ async def attach_terminal(reader: asyncio.StreamReader, writer: asyncio.StreamWr
         # Restore raw mode, cursor, mouse reporting and the original terminal screen.
         # Closing this connection never stops the host or its mail/gateway resources.
         try:
-            driver.stop_application_mode()
+            if driver is not None:
+                try:
+                    driver.stop_application_mode()
+                finally:
+                    driver.close()
         finally:
-            driver.close()
             writer.close()
             with contextlib.suppress(OSError):
                 await writer.wait_closed()

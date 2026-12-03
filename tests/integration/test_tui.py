@@ -151,17 +151,16 @@ async def test_smart_action_keeps_cancellation_and_relevance_order(
         async with app.run_test() as pilot:
 
             async def has_mail() -> bool:
-                return await service.count_mails() > 0
+                return await service.count_mails() == 3
 
             await until(pilot, has_mail)
+            mail_ids = {r.mail.message_id: r.record_id for r in await service.list_mails()}
             mail_search = app.query_one("#mail-search", PromptInput)
             mail_search.value = "lecture"
             table = cast(DataTable[Any], app.query_one("#mail-table", DataTable))
             await until(
                 pilot,
-                lambda: (
-                    table.row_count == 1 and "Optional Friday lecture" in str(table.get_row_at(0))
-                ),
+                lambda: [key.value for key in table.rows] == [mail_ids["m-info"]],
             )
             tabs = app.query_one(TabbedContent)
             search = mail_search
@@ -217,11 +216,10 @@ async def test_smart_action_keeps_cancellation_and_relevance_order(
                 pilot,
                 lambda: (
                     not smart_button.disabled
-                    and table.row_count == 1
-                    and "Pick up your student ID card" in str(table.get_row_at(0))
+                    and [key.value for key in table.rows] == [mail_ids["m-id"]]
                 ),
             )
-            assert "Pick up your student ID card" in str(table.get_row_at(0))
+            assert [key.value for key in table.rows] == [mail_ids["m-id"]]
             status = app.query_one("#mail-operation-status", Static)
             assert "Answered." in "".join(
                 segment.text for segment in Console().render(cast(Any, status.content))

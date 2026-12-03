@@ -45,7 +45,7 @@ from mailflow_tui.theme_preferences import load_theme_preferences
 from mailflow_tui.theme_select import ThemeSelect
 from mailflow_tui.theme_welcome import VSCODE_LIGHT_THEME
 from mailflow_tui.widgets import Input as EditingInput
-from mailflow_tui.widgets import PromptInput, SearchToggle, SelectionTable, ShortcutHelp
+from mailflow_tui.widgets import PromptInput, SafeSelect, SearchToggle, SelectionTable, ShortcutHelp
 from mailflow_tui.widgets import TextArea as EditingTextArea
 from rich.text import Text as RichText
 from textual.app import ComposeResult
@@ -128,6 +128,29 @@ async def settle(pilot: Any) -> None:
     await pilot.pause()
     await pilot.app.workers.wait_for_complete()
     await pilot.pause()
+
+
+async def test_select_keeps_latest_options_and_value_across_mount() -> None:
+    select = SafeSelect([("First", "first")], allow_blank=False)
+    select.set_options([("First", "first"), ("Second", "second")])
+    select.value = "second"
+
+    class Form(App[None]):
+        def compose(self) -> ComposeResult:
+            yield select
+
+    app = Form()
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert select.value == "second"
+        select.focus()
+        await pilot.press("enter")
+        assert select.query_one(SelectOverlay).highlighted == 1
+        await pilot.press("up", "enter")
+        assert select.value == "first"
+        await select.remove()
+        select.set_options([("Updated", "first")])
+        await pilot.pause()
 
 
 async def test_theme_setting_applies_without_losing_input_or_restarting_connections(
