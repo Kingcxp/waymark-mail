@@ -179,8 +179,9 @@ def test_instance_metadata_retains_start_version_and_reads_old_records(
     assert stored["revision"] == "old" and stored["created_at"] == info.created_at
 
 
+@pytest.mark.parametrize("startup_delay", [0, 3.2])
 async def test_attachment_connects_before_slow_theme_rendering(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, startup_delay: float
 ) -> None:
     import threading
     from types import SimpleNamespace
@@ -222,6 +223,13 @@ async def test_attachment_connects_before_slow_theme_rendering(
         ),
     )
     host.ready = True
+    accept = host._connect  # pyright: ignore[reportPrivateUsage]
+
+    async def cold_start(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await asyncio.sleep(startup_delay)
+        await accept(reader, writer)
+
+    monkeypatch.setattr(host, "_connect", cold_start)
     await host.start()
 
     async def frontend() -> None:

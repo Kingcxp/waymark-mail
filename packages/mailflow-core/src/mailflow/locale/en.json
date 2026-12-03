@@ -1864,6 +1864,7 @@
       "config_missing": "Configuration file {path} was not found. Copy configs/example.toml to this path for a new setup, or restore your configuration backup to keep your accounts.",
       "config_invalid": "Cannot read configuration {path}. Check its TOML syntax, referenced environment variables and file permissions, then retry.",
       "unavailable": "Cannot connect to instance {name}. Use waymark tui list to check its state.",
+      "connecting": "Connecting to instance {name}; please wait. Ctrl+C cancels the connection.",
       "attach_timeout": "Instance {name} did not respond to the terminal connection in time. Retry with: waymark tui attach {name}. Details: {log}",
       "attach_failed": "Could not establish the local connection to instance {name}. Retry with: waymark tui attach {name}. Details: {log}",
       "terminal_failed": "Connected to instance {name}, but could not open the terminal interface. The instance remains in the background. Retry from an interactive terminal with: waymark tui attach {name}. Details: {log}",

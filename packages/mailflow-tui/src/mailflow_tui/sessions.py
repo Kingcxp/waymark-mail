@@ -211,6 +211,9 @@ async def connect(
             reader, writer = await asyncio.open_connection(
                 "127.0.0.1", info.port, limit=FRAME_LIMIT
             )
+        # Opening a local socket should be fast. The first attachment may still
+        # wait for the host's initial UI work after its readiness response.
+        async with asyncio.timeout(30 if command == "attach" else 3):
             send_frame(writer, {"token": info.token, "command": command, **options})
             await writer.drain()
             response = await read_frame(reader)
@@ -440,17 +443,25 @@ async def start_instance(
 async def attach_instance(info: SessionInfo, *, takeover: bool = False) -> str:
     if not has_terminal():
         raise SessionError("sessions.terminal_required")
+    from mailflow.i18n import I18n
+    from rich.console import Console
+
     from mailflow_tui.terminal_theme import terminal_background_mode
 
     try:
-        reader, writer, _response = await connect(
-            info,
-            "attach",
-            takeover=takeover,
-            terminal_background=terminal_background_mode(),
-            client_version=__version__,
-            client_revision=await asyncio.to_thread(installed_revision),
-        )
+        background = terminal_background_mode()
+        revision = await asyncio.to_thread(installed_revision)
+        _log_session(info, f"Waiting for terminal attachment on 127.0.0.1:{info.port}")
+        with Console().status(I18n(info.language).t("sessions.connecting", name=info.name)):
+            reader, writer, _response = await connect(
+                info,
+                "attach",
+                takeover=takeover,
+                terminal_background=background,
+                client_version=__version__,
+                client_revision=revision,
+            )
+        _log_session(info, "Terminal attachment acknowledged; opening terminal")
     except (OSError, ValueError, EOFError, TimeoutError) as exc:
         _log_session(
             info,
@@ -555,6 +566,7 @@ class SessionHost:
                 return
             command = hello.get("command")
             if command == "attach":
+                _log_session(self.info, "Host received terminal attachment request")
                 if not self.ready or self.stopping:
                     send_frame(writer, {"ok": False, "error": "sessions.unavailable"})
                     return

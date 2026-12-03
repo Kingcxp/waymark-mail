@@ -1864,6 +1864,7 @@
       "config_missing": "找不到配置文件 {path}。全新使用请将 configs/example.toml 复制到此路径；如需保留账户，请恢复配置备份。",
       "config_invalid": "无法读取配置文件 {path}。请检查 TOML 格式、引用的环境变量和文件权限后重试。",
       "unavailable": "暂时无法连接实例 {name}，请使用 waymark tui list 检查状态。",
+      "connecting": "正在连接实例 {name}，请稍候；Ctrl+C 取消连接。",
       "attach_timeout": "实例 {name} 未及时响应终端连接。可用 waymark tui attach {name} 重试。详情见：{log}",
       "attach_failed": "未能与实例 {name} 建立本地连接。可用 waymark tui attach {name} 重试。详情见：{log}",
       "terminal_failed": "已连接实例 {name}，但无法打开终端界面。实例仍在后台运行，可在交互式终端中执行 waymark tui attach {name} 重试。详情见：{log}",
