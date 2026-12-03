@@ -153,6 +153,7 @@ def test_instance_metadata_retains_start_version_and_reads_old_records(
 ) -> None:
     import json
     from dataclasses import asdict
+    from threading import Timer
 
     from mailflow import __version__
     from mailflow_tui.sessions import SessionInfo, outdated_instance
@@ -177,6 +178,18 @@ def test_instance_metadata_retains_start_version_and_reads_old_records(
     info.save()
     stored = json.loads(info.path.read_text(encoding="utf-8"))
     assert stored["revision"] == "old" and stored["created_at"] == info.created_at
+
+    # A frontend reading the old state must not crash the host publishing its port.
+    with info.path.open(encoding="utf-8") as reader:
+        release_reader = Timer(0.1, reader.close)
+        release_reader.start()
+        try:
+            info.port = 12345
+            info.save()
+        finally:
+            release_reader.join()
+    stored = json.loads(info.path.read_text(encoding="utf-8"))
+    assert stored["port"] == 12345 and stored["revision"] == "old"
 
 
 @pytest.mark.parametrize("startup_delay", [0, 3.2])

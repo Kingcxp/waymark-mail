@@ -119,7 +119,14 @@ def run_cli(
         encoding="utf-8",
         timeout=30,
     )
-    assert result.returncode == code, result.stdout + result.stderr
+    diagnostic = result.stdout + result.stderr
+    if result.returncode != code:
+        for log in sorted((config.parent / "sessions").glob("*.log")):
+            diagnostic += (
+                f"\n--- {log.name} ---\n"
+                + log.read_text(encoding="utf-8", errors="replace")[-30000:]
+            )
+    assert result.returncode == code, diagnostic
     assert "Traceback" not in result.stderr
     return result
 

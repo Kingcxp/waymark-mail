@@ -76,7 +76,16 @@ class SessionInfo:
                 encoding="utf-8",
             ) as handle:
                 json.dump(asdict(self), handle, ensure_ascii=False)
-            temporary.replace(self.path)
+            # Windows readers briefly prevent replacing their open state file.
+            # The frontend polls this file while the host publishes its port.
+            for attempt in range(10):
+                try:
+                    temporary.replace(self.path)
+                    break
+                except PermissionError as exc:
+                    if getattr(exc, "winerror", None) not in {5, 32} or attempt == 9:
+                        raise
+                    time.sleep(0.01 * (attempt + 1))
         finally:
             temporary.unlink(missing_ok=True)
 
