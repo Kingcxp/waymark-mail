@@ -1085,11 +1085,24 @@ async def test_qr_authentication_failure_and_cancel_can_recover(
     PluginRegistrar(registry, config, "test").add_gateway_provisioner("napcat", lambda: provisioner)
     manager = GatewayManager(config, registry, object())
     failure = "auth"
+    login_state: dict[str, Any] = {"isLogin": False}
+    rejections = {
+        "qr_not_ready": "QRCode Refresh Error: QQ 未接受二维码刷新请求",
+        "qr_generation_timeout": "QRCode Refresh Error: 二维码刷新超时：QQ 登录服务未返回新的二维码",
+        "qr_restarting": "QRCode Refresh Error: QQ_LOGIN_SERVICE_RESTARTING",
+        "qr_already_logged_in": "QQ Is Logined",
+        "qr_request_failed": (
+            "request rejected credential=private-credential password=private-password "
+            "private-webui-token https://qq.example.test/?ticket=private-qr-secret"
+        ),
+    }
     refreshing = asyncio.Event()
     client_type = httpx.AsyncClient
 
     async def respond(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/get_login_info":
+            if failure == "login_race":
+                return httpx.Response(200, json={"retcode": 0, "data": {"user_id": 123456}})
             return httpx.Response(503)
         assert request.url.port == 6099
         if failure == "connect":
@@ -1106,8 +1119,21 @@ async def test_qr_authentication_failure_and_cancel_can_recover(
             # A successful HTTP request is not a successful WebUI login.
             return httpx.Response(200, json={"code": -1, "message": "Unauthorized"})
         if request.url.path.endswith("CheckLoginStatus"):
-            return httpx.Response(200, json={"code": 0, "data": {"isLogin": False}})
+            return httpx.Response(200, json={"code": 0, "data": login_state})
         assert request.url.path.endswith("RefreshQRcode")
+        if failure == "login_race":
+            return httpx.Response(200, json={"code": -1, "message": "QQ Is Logined"})
+        if failure in rejections:
+            # NapCat leaves this phase set when its native QR callback throws.
+            login_state["loginPhase"] = "generating_qrcode"
+            return httpx.Response(200, json={"code": -1, "message": rejections[failure]})
+        if failure == "qr_race":
+            login_state.update(
+                qrcodeurl="https://qq.example.test/new-qr", loginPhase="waiting_qrcode"
+            )
+            return httpx.Response(
+                200, json={"code": -1, "message": rejections["qr_generation_timeout"]}
+            )
         if failure == "qr_timeout":
             raise httpx.ReadTimeout("private-detail", request=request)
         if failure == "cancel":
@@ -1123,19 +1149,44 @@ async def test_qr_authentication_failure_and_cancel_can_recover(
     monkeypatch.setattr(gw_mod.httpx, "AsyncClient", client)
     for language in ("en", "zh-CN"):
         config.general.language = language
-        for failure in ("auth", "connect", "timeout", "http_error", "qr_timeout"):
+        for failure in ("auth", "connect", "timeout", "http_error", "qr_timeout", *rejections):
             await provisioner.stop("qq")
+            login_state.clear()
+            login_state["isLogin"] = False
             result = await manager.qr("napcat", "qq")
             key = (
-                "gateway.napcat_qr_timeout"
-                if failure == "qr_timeout"
+                f"gateway.napcat_{failure}"
+                if failure.startswith("qr_")
                 else f"gateway.napcat_webui_{failure}"
             )
-            assert result == "ERROR: " + I18n(language).t(key, port=6099, status=502)
+            summary = I18n(language).t(key, port=6099, status=502)
+            if failure in rejections:
+                assert result.startswith("ERROR: " + summary)
+                assert "RefreshQRcode:" in result
+                if failure != "qr_request_failed":
+                    assert rejections[failure] in result
+            else:
+                assert result == "ERROR: " + summary
             assert "private-" not in result
+        # A rejected callback must not leave the next polls waiting forever.
+        failure = ""
+        provisioner._qr_requested_at["qq"] -= 16  # pyright: ignore[reportPrivateUsage]
+        assert base64.b64decode(await provisioner.qr("qq")).startswith(b"\x89PNG")
+    await provisioner.stop("qq")
+    login_state.clear()
+    login_state["isLogin"] = False
+    failure = "qr_race"
+    assert base64.b64decode(await provisioner.qr("qq")).startswith(b"\x89PNG")
+    await provisioner.stop("qq")
+    login_state.clear()
+    login_state["isLogin"] = False
+    failure = "login_race"
+    assert await provisioner.qr("qq") == "__MAILFLOW_LOGGED_IN__"
     assert "/api/QQLogin/RefreshQRcode failed (ReadTimeout)" in caplog.text
     assert "private-" not in caplog.text
     await provisioner.stop("qq")
+    login_state.clear()
+    login_state["isLogin"] = False
     failure = "cancel"
     task = asyncio.create_task(provisioner.qr("qq"))
     await asyncio.wait_for(refreshing.wait(), timeout=2)

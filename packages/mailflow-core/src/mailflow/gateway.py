@@ -961,7 +961,12 @@ class GatewayManager:
             logger.warning("gateway %s.%s QR failed: %s", provider, instance_id, exc)
             if isinstance(exc, GatewaySetupError):
                 translate = I18n(self._config.general.language, self._config.i18n.extra_dirs).t
-                return f"ERROR: {error_text(exc, translate)}"
+                message = error_text(exc, translate)
+                if exc.detail:
+                    message = translate(
+                        "gateway.failure_details", message=message, detail=exc.detail
+                    )
+                return f"ERROR: {message}"
             return f"ERROR: {provider}.{instance_id}: {exc}"
 
     async def shutdown_instance(self, provider: str, instance_id: str) -> None:
