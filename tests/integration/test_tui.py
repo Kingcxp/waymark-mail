@@ -1121,12 +1121,12 @@ async def test_market_detail_shows_author_and_updated(tmp_path: Path) -> None:
             await until(
                 pilot, lambda: "Full markdown body" in str(getattr(preview, "_markdown", ""))
             )
-            assert "demo" in str(plugins.get_row("mailflow-tui-test")[0])
+            assert str(plugins.get_cell("mailflow-tui-test", "description")) == "demo"
             assert str(app.query_one("#runtime-description", Static).content) == "demo"
             service.i18n.set_language("zh-CN")
             await runtime.relabel()
             await until(pilot, lambda: "完整中文使用说明" in str(getattr(preview, "_markdown", "")))
-            assert "测试插件的简介" in str(plugins.get_row("mailflow-tui-test")[0])
+            assert str(plugins.get_cell("mailflow-tui-test", "description")) == "测试插件的简介"
             assert str(app.query_one("#runtime-description", Static).content) == "测试插件的简介"
             # Turning a plugin off must not remove its documentation or its re-enable action.
             service.config.plugins.disabled.append("mailflow-tui-test")

@@ -3727,10 +3727,11 @@ class RuntimePane(Vertical):
         table = self._plugins_table()
         if table is None:
             return
-        for key in ("plugin", "name", "kinds", "status"):
+        for key in ("plugin", "name", "kinds", "status", "description"):
             _remove_column(table, key)
         table.add_column(self._service.t("plugin.header_name"), key="name", width=26)
         table.add_column(self._service.t("plugin.market_status"), key="status")
+        table.add_column(self._service.t("plugin.market_description"), key="description")
         table.cursor_type = "row"  # pyright: ignore[reportUnknownMemberType]
         self._columns_done = True
 
@@ -3915,22 +3916,22 @@ class RuntimePane(Vertical):
                 if entry is not None
                 else service.i18n.plugin_text(plugin.plugin_id, "description", plugin.description)
             )
-            label = RichText(overflow="ellipsis", no_wrap=True)
-            label.append(name, style="bold $ctp-blue")
-            label.append("\n" + " ".join(description.split()), style="$ctp-subtext0")
             rows.append(
                 (
                     plugin.plugin_id,
                     (
-                        label,
+                        RichText(name, style="bold $ctp-blue", overflow="ellipsis", no_wrap=True),
                         RichText(
                             self._status_text(status_key),
                             style=self._status_style(status_key),
                         ),
+                        RichText(
+                            " ".join(description.split()), style="$ctp-subtext0", no_wrap=True
+                        ),
                     ),
                 )
             )
-        if update_table(table, rows, row_height=2) or self._selected_plugin not in self._plugins:
+        if update_table(table, rows) or self._selected_plugin not in self._plugins:
             self._selected_plugin = view.restore(table)
         self.show_plugin_description()
         adapters = "\n".join(
