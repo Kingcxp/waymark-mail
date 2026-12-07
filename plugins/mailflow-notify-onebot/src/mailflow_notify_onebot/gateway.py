@@ -1790,6 +1790,9 @@ class NapCatProvisioner(GatewayFiles):
             f"{endpoint}/QQLogin/{action}",
             json={},
             headers={"Authorization": f"Bearer {credential}"},
+            # RefreshQRcode waits for QQ to generate a new code (up to 10s).
+            # Keep connection failures quick without aborting that operation.
+            timeout=httpx.Timeout(15.0 if action == "RefreshQRcode" else 5.0, connect=2.0),
         )
         if response.status_code in {401, 403}:
             self._webui_credentials.pop(instance_id, None)
@@ -1822,22 +1825,25 @@ class NapCatProvisioner(GatewayFiles):
         webui_error: GatewaySetupError | None = None
         if config.get("token") and not config.get("disableWebUI"):
             try:
-                async with httpx.AsyncClient(timeout=2.0, trust_env=False) as client:
+                async with httpx.AsyncClient(
+                    timeout=httpx.Timeout(5.0, connect=2.0), trust_env=False
+                ) as client:
                     state = await self._webui_request(
                         client, instance_id, config, "CheckLoginStatus"
                     )
                     phase = state.get("loginPhase")
-                    waiting_for_confirmation = state.get("qrLoginAccepted") or phase in {
+                    login_pending = state.get("qrLoginAccepted") or phase in {
+                        "generating_qrcode",
                         "qrcode_scanned",
                         "initializing",
                         "reconnecting",
                     }
                     if (
                         not state.get("isLogin")
-                        and not waiting_for_confirmation
+                        and not login_pending
                         and (
                             not state.get("qrcodeurl")
-                            or state.get("isOffline")
+                            or (state.get("isOffline") and phase != "waiting_qrcode")
                             or state.get("loginError")
                         )
                     ):
@@ -1850,6 +1856,11 @@ class NapCatProvisioner(GatewayFiles):
                                 client, instance_id, config, "RefreshQRcode"
                             )
                             state["qrcodeurl"] = refreshed.get("qrcodeurl") or ""
+                            if state["qrcodeurl"]:
+                                # The status response predates this new QR. Its old
+                                # offline/error flags must not hide a successful refresh.
+                                state["isOffline"] = False
+                                state["loginError"] = ""
             except httpx.HTTPStatusError as exc:
                 # Older packages may not expose the WebUI login API.
                 if exc.response.status_code != 404:
@@ -1862,16 +1873,24 @@ class NapCatProvisioner(GatewayFiles):
                     ) from exc
             except httpx.RequestError as exc:
                 port = self._webui_ports.get(instance_id) or config.get("port") or _WEBUI_PORT
+                path = exc.request.url.path
+                if isinstance(exc, httpx.TimeoutException):
+                    key = (
+                        "gateway.napcat_qr_timeout"
+                        if path.endswith("/RefreshQRcode")
+                        else "gateway.napcat_webui_timeout"
+                    )
+                else:
+                    key = "gateway.napcat_webui_connect"
                 webui_error = GatewaySetupError(
-                    "gateway.napcat_webui_timeout"
-                    if isinstance(exc, httpx.TimeoutException)
-                    else "gateway.napcat_webui_connect",
+                    key,
                     port=port,
                 )
                 logger.warning(
-                    "napcat %s: WebUI on 127.0.0.1:%s failed (%s)",
+                    "napcat %s: WebUI on 127.0.0.1:%s %s failed (%s)",
                     instance_id,
                     port,
+                    path,
                     type(exc).__name__,
                 )
             except (ValueError, TypeError, AttributeError) as exc:
@@ -1890,7 +1909,12 @@ class NapCatProvisioner(GatewayFiles):
             # Ignore stale files after logout. Render the current QR locally,
             # without fetching or logging the URL containing login credentials.
             qr_url = str(state.get("qrcodeurl") or "")
-            if qr_url and not state.get("isOffline") and not state.get("isLogin"):
+            if (
+                qr_url
+                and not state.get("isLogin")
+                and not state.get("loginError")
+                and (not state.get("isOffline") or state.get("loginPhase") == "waiting_qrcode")
+            ):
                 return str(segno.make_qr(qr_url).png_data_uri(scale=4)).split(",", 1)[1]
             if state.get("loginError"):
                 raise GatewaySetupError("gateway.napcat_login_rejected")

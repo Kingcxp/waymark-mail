@@ -34,6 +34,7 @@ logger = logging.getLogger("mailflow.gateway")
 _PREF_PREFIX = "gateway.instance."
 _STOP_TIMEOUT_SECONDS = 8.0
 _PROBE_TIMEOUT_SECONDS = 15.0
+_QR_TIMEOUT_SECONDS = 30.0
 
 
 class GatewayNotInstalledError(RuntimeError):
@@ -945,7 +946,7 @@ class GatewayManager:
         try:
             result = await bounded(
                 self.provisioner(provider).qr(instance_id),
-                timeout_seconds=_PROBE_TIMEOUT_SECONDS,
+                timeout_seconds=_QR_TIMEOUT_SECONDS,
                 label=f"gateway {provider}.{instance_id} QR",
             )
             if result == "__MAILFLOW_LOGGED_IN__":

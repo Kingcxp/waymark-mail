@@ -884,7 +884,11 @@ async def test_qr_fresh_keeps_waiting(monkeypatch: pytest.MonkeyPatch, tmp_path:
     prov._webui_ports[instance_id] = 6099  # pyright: ignore[reportPrivateUsage]
     requests: list[str] = []
     client_type = httpx.AsyncClient
-    login_state: dict[str, Any] = {"isLogin": False, "loginPhase": "idle", "qrcodeurl": ""}
+    login_state: dict[str, Any] = {
+        "isLogin": False,
+        "loginPhase": "generating_qrcode",
+        "qrcodeurl": "",
+    }
 
     def respond(request: httpx.Request) -> httpx.Response:
         requests.append(request.url.path)
@@ -908,10 +912,15 @@ async def test_qr_fresh_keeps_waiting(monkeypatch: pytest.MonkeyPatch, tmp_path:
 
     monkeypatch.setattr(gw_mod.httpx, "AsyncClient", client)
     assert await prov.qr(instance_id) == ""
+    assert "/api/QQLogin/RefreshQRcode" not in requests
+    login_state["loginPhase"] = "idle"
+    assert await prov.qr(instance_id) == ""
     assert await prov.qr(instance_id) == ""
     assert requests.count("/api/QQLogin/RefreshQRcode") == 1
     login_state.update(
-        qrcodeurl="https://qq.example.test/scan?token=login-secret", loginPhase="waiting_qrcode"
+        qrcodeurl="https://qq.example.test/scan?token=login-secret",
+        loginPhase="waiting_qrcode",
+        isOffline=True,
     )
     result = await prov.qr(instance_id)
     assert result != "__MAILFLOW_LOGGED_IN__"
@@ -921,6 +930,7 @@ async def test_qr_fresh_keeps_waiting(monkeypatch: pytest.MonkeyPatch, tmp_path:
     rendered = _ascii_qr(result)
     assert len(rendered.splitlines()) > 10 and "qr payload" not in rendered
     assert "login-secret" not in rendered
+    assert requests.count("/api/QQLogin/RefreshQRcode") == 1
     assert requests.count("/api/auth/login") == 1
     login_state.update(qrcodeurl="", qrLoginAccepted=True, loginPhase="initializing")
     assert await prov.qr(instance_id) == ""
@@ -930,6 +940,75 @@ async def test_qr_fresh_keeps_waiting(monkeypatch: pytest.MonkeyPatch, tmp_path:
     login_state.update(coreReady=True, loginPhase="ready")
     assert await prov.qr(instance_id) == "__MAILFLOW_LOGGED_IN__"
     assert json.loads((instance / "session.json").read_text("utf-8"))["uin"] == "123456"
+
+
+@pytest.mark.asyncio
+async def test_qr_waits_for_generation_after_offline_session(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from mailflow.config import MailFlowConfig
+    from mailflow.gateway import GatewayManager
+    from mailflow.registry import ComponentRegistry, PluginRegistrar
+
+    monkeypatch.chdir(tmp_path)
+    connections: set[asyncio.Task[None]] = set()
+
+    async def respond(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        task = asyncio.current_task()
+        assert task is not None
+        connections.add(task)
+        try:
+            header = (await reader.readuntil(b"\r\n\r\n")).decode("ascii")
+            path = header.split(" ")[1]
+            for line in header.split("\r\n"):
+                if line.lower().startswith("content-length:"):
+                    await reader.readexactly(int(line.split(":", 1)[1]))
+            data: dict[str, Any]
+            if path == "/api/auth/login":
+                data = {"Credential": "test-session"}
+            elif path == "/api/QQLogin/CheckLoginStatus":
+                data = {"isLogin": False, "isOffline": True, "loginError": "old session"}
+            else:
+                assert path == "/api/QQLogin/RefreshQRcode"
+                # A real loopback server exercises HTTP read timeouts; MockTransport doesn't.
+                await asyncio.sleep(3)
+                data = {"qrcodeurl": "https://qq.example.test/new-login"}
+            body = json.dumps({"code": 0, "data": data}).encode()
+            writer.write(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                + f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()
+                + body
+            )
+            await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+            connections.discard(task)
+
+    server = await asyncio.start_server(respond, "127.0.0.1", 0)
+    try:
+        port = server.sockets[0].getsockname()[1]
+        instance = _instance_dir("qq")
+        (instance / "config").mkdir(parents=True)
+        (instance / "config" / "webui.json").write_text(
+            json.dumps({"port": port, "token": "test-token"}), encoding="utf-8"
+        )
+        config = MailFlowConfig()
+        registry = ComponentRegistry()
+        provisioner = NapCatProvisioner()
+        PluginRegistrar(registry, config, "test").add_gateway_provisioner(
+            "napcat", lambda: provisioner
+        )
+        result = await GatewayManager(config, registry, object()).qr("napcat", "qq")
+        assert not result.startswith("ERROR:"), result
+        assert base64.b64decode(result).startswith(b"\x89PNG\r\n\x1a\n")
+    finally:
+        server.close()
+        await server.wait_closed()
+        pending = list(connections)
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
 
 
 @pytest.mark.asyncio
@@ -987,7 +1066,7 @@ async def test_qr_clears_cached_uin_when_logged_out(
 
 
 async def test_qr_authentication_failure_and_cancel_can_recover(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     from mailflow.config import MailFlowConfig
     from mailflow.gateway import GatewayManager
@@ -1029,6 +1108,8 @@ async def test_qr_authentication_failure_and_cancel_can_recover(
         if request.url.path.endswith("CheckLoginStatus"):
             return httpx.Response(200, json={"code": 0, "data": {"isLogin": False}})
         assert request.url.path.endswith("RefreshQRcode")
+        if failure == "qr_timeout":
+            raise httpx.ReadTimeout("private-detail", request=request)
         if failure == "cancel":
             refreshing.set()
             await asyncio.Event().wait()
@@ -1042,12 +1123,19 @@ async def test_qr_authentication_failure_and_cancel_can_recover(
     monkeypatch.setattr(gw_mod.httpx, "AsyncClient", client)
     for language in ("en", "zh-CN"):
         config.general.language = language
-        for failure in ("auth", "connect", "timeout", "http_error"):
+        for failure in ("auth", "connect", "timeout", "http_error", "qr_timeout"):
+            await provisioner.stop("qq")
             result = await manager.qr("napcat", "qq")
-            assert result == "ERROR: " + I18n(language).t(
-                f"gateway.napcat_webui_{failure}", port=6099, status=502
+            key = (
+                "gateway.napcat_qr_timeout"
+                if failure == "qr_timeout"
+                else f"gateway.napcat_webui_{failure}"
             )
+            assert result == "ERROR: " + I18n(language).t(key, port=6099, status=502)
             assert "private-" not in result
+    assert "/api/QQLogin/RefreshQRcode failed (ReadTimeout)" in caplog.text
+    assert "private-" not in caplog.text
+    await provisioner.stop("qq")
     failure = "cancel"
     task = asyncio.create_task(provisioner.qr("qq"))
     await asyncio.wait_for(refreshing.wait(), timeout=2)
